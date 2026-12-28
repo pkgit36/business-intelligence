@@ -75,7 +75,7 @@ def test_missing_key_is_clear_when_extraction_is_requested() -> None:
 def test_json_text_fallback_is_validated() -> None:
     response = SimpleNamespace(
         parsed=None,
-        text='{"invoice_number":"36258","document_type":"unknown","payment_status":"unknown","items":[],"tax_details":[],"supplier":{},"buyer":{},"evidence":[],"missing_or_ambiguous_fields":[]}',
+        text='{"invoice_number":"36258","document_type":"unknown","payment_status":"unknown","items":[],"tax_details":[],"supplier":{},"buyer":{},"evidence":[{"field_name":"invoice_number","page_number":1,"source_text":"36258"}],"missing_or_ambiguous_fields":[]}',
         candidates=None,
     )
     client = MockClient(response)
@@ -162,15 +162,40 @@ def test_input_size_limit_is_enforced_without_truncation() -> None:
     assert client.models.calls == []
 
 
-def test_evidence_must_reference_supplied_verbatim_text() -> None:
+def test_evidence_field_must_be_approved() -> None:
     invoice = InvoiceExtraction.model_validate({
-        "evidence": [{"field_name": "invoice_number", "page_number": 1, "source_text": "invented text"}],
+        "invoice_number": "36258",
+        "evidence": [{"field_name": "internal.secret", "page_number": 1, "source_text": "36258"}],
     })
     client = MockClient(completed_response(invoice))
     settings = Settings(_env_file=None, gemini_api_key="test-key")
+    with pytest.raises(APIResponseError, match="unapproved field"):
+        InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "36258")])
 
-    with pytest.raises(APIResponseError, match="not verbatim"):
-        InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "Real invoice text")])
+
+def test_conflicting_evidence_is_rejected() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "36258",
+        "evidence": [
+            {"field_name": "invoice_number", "page_number": 1, "source_text": "36258"},
+            {"field_name": "invoice_number", "page_number": 1, "source_text": "36259"},
+        ],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+    with pytest.raises(APIResponseError, match="conflicting evidence"):
+        InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "36258 36259")])
+
+
+def test_missing_evidence_for_important_extracted_field_is_preserved() -> None:
+    invoice = InvoiceExtraction.model_validate({"invoice_number": "36258", "evidence": []})
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "36258")])
+
+    assert parsed.invoice_number == "36258"
+    assert "missing_evidence:invoice_number" in parsed.missing_or_ambiguous_fields
 
 
 def test_sdk_diagnostic_and_original_exception_cause_are_preserved() -> None:
@@ -307,3 +332,50 @@ def test_ambiguous_currency_symbol_is_normalized() -> None:
 
     assert normalized["currency"] is None
     assert "currency" in normalized["missing_or_ambiguous_fields"]
+
+
+def test_evidence_must_reference_supplied_verbatim_text() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "36258",
+        "evidence": [{"field_name": "invoice_number", "page_number": 1, "source_text": "invented text"}],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+    with pytest.raises(APIResponseError, match="not verbatim"):
+        InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "Real invoice text")])
+
+
+def test_supplier_party_evidence_alias_supports_supplier_name() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "36258",
+        "supplier": {"name": "SuperStore"},
+        "evidence": [
+            {"field_name": "invoice_number", "page_number": 1, "source_text": "36258"},
+            {"field_name": "supplier", "page_number": 1, "source_text": "SuperStore"},
+        ],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "36258 SuperStore")])
+    assert parsed.supplier.name == "SuperStore"
+
+
+def test_party_names_verbatim_in_page_gain_evidence() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "supplier": {"name": "SuperStore"},
+        "buyer": {"name": "Aaron Bergman"},
+        "evidence": [],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([
+        PageInput(1, "SuperStore\nBill To:\nAaron Bergman"),
+    ])
+
+    evidence_fields = {item.field_name for item in parsed.evidence}
+    assert "supplier.name" in evidence_fields
+    assert "buyer.name" in evidence_fields
+    assert "missing_evidence:supplier.name" not in parsed.missing_or_ambiguous_fields
+    assert "missing_evidence:buyer.name" not in parsed.missing_or_ambiguous_fields

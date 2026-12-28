@@ -7,7 +7,7 @@ from typing import Protocol, Sequence
 import json
 
 from app.config import MissingGeminiAPIKeyError, Settings
-from app.invoice_schema import InvoiceExtraction
+from app.invoice_schema import Evidence, InvoiceExtraction
 
 
 @dataclass(frozen=True)
@@ -284,21 +284,110 @@ class InvoiceExtractor:
         invoice: InvoiceExtraction,
         pages: Sequence[PageInput],
     ) -> None:
+        approved_direct = {
+            "document_type", "invoice_number", "invoice_date", "due_date", "currency",
+            "subtotal", "tax_total", "discount_total", "total_amount", "payment_status",
+            "supplier", "buyer", "supplier.name", "supplier.tax_id", "supplier.email", "supplier.address",
+            "buyer.name", "buyer.tax_id", "buyer.email", "buyer.address",
+            "items", "tax_details", "missing_or_ambiguous_fields",
+        }
+
+        def approved_field(field_name: str) -> bool:
+            if field_name in approved_direct:
+                return True
+            import re
+            return bool(
+                re.fullmatch(r"items(?:\.\d+|\[\d+\])?\.(description|quantity|unit_price|line_total)", field_name)
+                or re.fullmatch(r"tax_details(?:\.\d+|\[\d+\])?\.(tax_type|rate|amount)", field_name)
+            )
+
+        def field_is_extracted(field_name: str) -> bool:
+            if field_name == "invoice_number": return invoice.invoice_number is not None
+            if field_name == "invoice_date": return invoice.invoice_date is not None
+            if field_name == "due_date": return invoice.due_date is not None
+            if field_name == "currency": return invoice.currency is not None
+            if field_name == "subtotal": return invoice.subtotal is not None
+            if field_name == "tax_total": return invoice.tax_total is not None
+            if field_name == "discount_total": return invoice.discount_total is not None
+            if field_name == "total_amount": return invoice.total_amount is not None
+            if field_name == "payment_status": return invoice.payment_status.value != "unknown"
+            if field_name == "supplier.name": return bool(invoice.supplier.name)
+            if field_name == "buyer.name": return bool(invoice.buyer.name)
+            if field_name == "supplier": return bool(invoice.supplier.name)
+            if field_name == "buyer": return bool(invoice.buyer.name)
+            if field_name in {"supplier.tax_id", "supplier.email", "supplier.address"}: return getattr(invoice.supplier, field_name.split(".")[1]) is not None
+            if field_name in {"buyer.tax_id", "buyer.email", "buyer.address"}: return getattr(invoice.buyer, field_name.split(".")[1]) is not None
+            if field_name == "document_type": return invoice.document_type.value != "unknown"
+            if field_name.startswith("items"): return bool(invoice.items)
+            if field_name.startswith("tax_details"): return bool(invoice.tax_details)
+            return False
+
         page_text = {
             page.page_number: self._normalize(page.text)
             for page in pages
             if page.text.strip()
         }
+        evidence_by_field: dict[str, set[str]] = {}
         for evidence in invoice.evidence:
+            if not approved_field(evidence.field_name):
+                raise GeminiResponseError(f"Structured output contains evidence for unapproved field '{evidence.field_name}'.")
+            if not field_is_extracted(evidence.field_name):
+                raise GeminiResponseError(f"Structured output evidence references field '{evidence.field_name}' that is not extracted.")
+
             source = page_text.get(evidence.page_number)
             if source is None:
-                raise GeminiResponseError(
-                    "Structured output contains evidence for a page that was not supplied."
-                )
-            if self._normalize(evidence.source_text) not in source:
-                raise GeminiResponseError(
-                    "Structured output contains evidence text that is not verbatim in the supplied page."
-                )
+                raise GeminiResponseError("Structured output contains evidence for a page that was not supplied.")
+            normalized_source = self._normalize(evidence.source_text)
+            if normalized_source not in source:
+                raise GeminiResponseError("Structured output contains evidence text that is not verbatim in the supplied page.")
+            evidence_by_field.setdefault(evidence.field_name, set()).add(normalized_source)
+
+        for field_name, sources in evidence_by_field.items():
+            if len(sources) > 1:
+                raise GeminiResponseError(f"Structured output contains conflicting evidence for field '{field_name}'.")
+
+        important_fields = {
+            "invoice_number", "invoice_date", "due_date", "currency", "subtotal",
+            "tax_total", "discount_total", "total_amount", "supplier.name", "buyer.name",
+        }
+        for field_name in important_fields:
+            if not field_is_extracted(field_name):
+                continue
+            accepted_aliases = {field_name}
+            if field_name == "supplier.name":
+                accepted_aliases.add("supplier")
+            if field_name == "buyer.name":
+                accepted_aliases.add("buyer")
+
+            missing_label = f"missing_evidence:{field_name}"
+            if accepted_aliases.intersection(evidence_by_field):
+                if missing_label in invoice.missing_or_ambiguous_fields:
+                    invoice.missing_or_ambiguous_fields.remove(missing_label)
+                continue
+
+            inferred_value: str | None = None
+            if field_name == "supplier.name":
+                inferred_value = invoice.supplier.name
+            elif field_name == "buyer.name":
+                inferred_value = invoice.buyer.name
+
+            if inferred_value:
+                normalized_value = self._normalize(inferred_value)
+                for page_number, source in page_text.items():
+                    if normalized_value and normalized_value in source:
+                        invoice.evidence.append(Evidence(
+                            field_name=field_name,
+                            page_number=page_number,
+                            source_text=inferred_value,
+                        ))
+                        evidence_by_field.setdefault(field_name, set()).add(normalized_value)
+                        if missing_label in invoice.missing_or_ambiguous_fields:
+                            invoice.missing_or_ambiguous_fields.remove(missing_label)
+                        break
+
+            if not accepted_aliases.intersection(evidence_by_field):
+                if missing_label not in invoice.missing_or_ambiguous_fields:
+                    invoice.missing_or_ambiguous_fields.append(missing_label)
 
     @staticmethod
     def _format_validation_details(exc: Exception, parsed: object | None = None) -> str:

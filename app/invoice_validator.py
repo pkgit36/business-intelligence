@@ -131,11 +131,39 @@ def validate_invoice(
             message="Invoice date is missing or ambiguous.",
         ))
     if not invoice.currency:
+        has_currency_ambiguity = "currency" in invoice.missing_or_ambiguous_fields
+        message = (
+            "Currency is missing or ambiguous; a visible symbol such as '$' is not sufficient to identify an ISO currency code."
+            if has_currency_ambiguity
+            else "Currency is missing or not identifiable."
+        )
         findings.append(ValidationFinding(
             code="missing_currency",
             severity="warning",
-            message="Currency is missing or ambiguous.",
+            message=message,
         ))
+
+    if not invoice.supplier.name or not invoice.supplier.name.strip():
+        findings.append(ValidationFinding(
+            code="missing_supplier_name",
+            severity="warning",
+            message="Supplier name is missing or not identifiable.",
+        ))
+    if not invoice.buyer.name or not invoice.buyer.name.strip():
+        findings.append(ValidationFinding(
+            code="missing_buyer_name",
+            severity="warning",
+            message="Buyer name is missing or not identifiable.",
+        ))
+
+    for ambiguity in invoice.missing_or_ambiguous_fields:
+        if ambiguity.startswith("missing_evidence:"):
+            field_name = ambiguity.removeprefix("missing_evidence:")
+            findings.append(ValidationFinding(
+                code="missing_field_evidence",
+                severity="warning",
+                message=f"Extracted field '{field_name}' is missing supporting evidence.",
+            ))
 
     return findings
 

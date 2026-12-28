@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import fitz
+import pymupdf
 import pytest
 
 from app.pdf_reader import PDFExtractionError, extract_pdf_text, save_extraction_output
@@ -12,7 +12,7 @@ from app.pdf_reader import PDFExtractionError, extract_pdf_text, save_extraction
 def create_pdf(path: Path, page_texts: list[str | None]) -> Path:
     """Create a small synthetic PDF for tests."""
 
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         for index, text in enumerate(page_texts):
             page = document.new_page(width=300, height=300)
@@ -71,7 +71,7 @@ def test_document_with_no_extractable_text(tmp_path: Path) -> None:
 
 def test_empty_pdf_is_reported_as_no_extractable_text(tmp_path: Path) -> None:
     pdf_path = tmp_path / "empty.pdf"
-    document = fitz.open()
+    document = pymupdf.open()
     document.new_page(width=300, height=300)
     document.save(pdf_path)
     document.close()

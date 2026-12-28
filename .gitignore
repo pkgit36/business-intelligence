@@ -12,3 +12,10 @@ venv/
 .env
 extracted/*
 !extracted/.gitkeep
+
+# Sensitive evaluation artifacts
+*.ground_truth.json
+*.ground_truth.jsonl
+evaluation/labels/
+evaluation/results/
+evaluation/*inventory*.json

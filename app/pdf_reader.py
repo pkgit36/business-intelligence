@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Literal, Mapping, TypedDict
 
-import fitz
+import pymupdf
 
 
 class PDFPage(TypedDict):
@@ -56,9 +56,9 @@ def extract_pdf_text(pdf_path: str | Path) -> PDFExtractionResult:
     if not path.is_file():
         raise IsADirectoryError(f"Expected a PDF file, got a directory: {path}")
 
-    document: fitz.Document | None = None
+    document: pymupdf.Document | None = None
     try:
-        document = fitz.open(path)
+        document = pymupdf.open(path)
         pages: list[PDFPage] = []
 
         for page_index in range(document.page_count):
@@ -83,7 +83,7 @@ def extract_pdf_text(pdf_path: str | Path) -> PDFExtractionResult:
             "status": status,
             "pages": pages,
         }
-    except (fitz.FileDataError, fitz.EmptyFileError, RuntimeError) as exc:
+    except (pymupdf.FileDataError, pymupdf.EmptyFileError, RuntimeError) as exc:
         raise PDFExtractionError(f"Unable to open or read PDF '{path}': {exc}") from exc
     except (OSError, PermissionError) as exc:
         raise PDFExtractionError(f"Unable to access PDF '{path}': {exc}") from exc

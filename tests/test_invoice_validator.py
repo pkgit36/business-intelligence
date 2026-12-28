@@ -97,6 +97,14 @@ def test_quantity_times_unit_price_mismatch_is_warning() -> None:
     assert findings_for(invoice).get("line_quantity_price_mismatch") == "warning"
 
 
+def test_fractional_quantity_times_unit_price_is_supported() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1", "invoice_date": "2024-01-01", "currency": "USD",
+        "items": [{"quantity": "1.5", "unit_price": "10.00", "line_total": "15.00"}],
+    })
+    assert "line_quantity_price_mismatch" not in findings_for(invoice)
+
+
 def test_multiple_taxes_are_summed() -> None:
     invoice = InvoiceExtraction.model_validate({
         "invoice_number": "1", "invoice_date": "2024-01-01", "currency": "USD",
@@ -137,3 +145,34 @@ def test_duplicate_invoice_numbers_are_reported_at_dataset_level() -> None:
     second = InvoiceExtraction.model_validate({"invoice_number": "inv-001"})
     duplicates = find_duplicate_invoice_numbers([("a.pdf", first), ("b.pdf", second)])
     assert duplicates == [{"invoice_number": "inv-001", "document_ids": ["a.pdf", "b.pdf"], "count": 2}]
+
+
+def test_missing_supplier_and_buyer_names_are_flagged() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "supplier": {},
+        "buyer": {},
+        "invoice_number": "1",
+        "invoice_date": "2024-01-01",
+        "currency": "USD",
+    })
+    findings = findings_for(invoice)
+    assert findings.get("missing_supplier_name") == "warning"
+    assert findings.get("missing_buyer_name") == "warning"
+
+
+def test_missing_evidence_labels_create_review_findings() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1",
+        "invoice_date": "2024-01-01",
+        "currency": "USD",
+        "supplier": {"name": "Example Supplier"},
+        "buyer": {"name": "Example Buyer"},
+        "missing_or_ambiguous_fields": [
+            "missing_evidence:supplier.name",
+            "missing_evidence:buyer.name",
+        ],
+    })
+
+    findings = validate_invoice(invoice)
+    evidence_findings = [finding for finding in findings if finding.code == "missing_field_evidence"]
+    assert len(evidence_findings) == 2

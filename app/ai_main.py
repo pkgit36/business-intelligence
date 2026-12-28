@@ -57,7 +57,7 @@ def process_invoice(
         "pdf_page_count": pdf_result["page_count"],
         "pages_sent_to_model": sent_page_numbers,
         "model_name": model_name,
-        "processing_status": "completed",
+        "processing_status": "needs_review" if findings else "completed",
         "invoice": invoice.model_dump(mode="json", exclude_none=False),
         "validation_findings": [finding.model_dump(mode="json") for finding in findings],
     }

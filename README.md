@@ -115,7 +115,7 @@ The test suite creates synthetic PDFs locally and covers:
 - UTF-8 JSON and text serialization
 - 1-based page numbering
 
-No Gemini API key or network access is used by tests. Tests use mocked Gemini SDK responses and require neither network access nor a Gemini API key. The stabilised suite contains 61 tests covering PDF extraction, Pydantic schema validation, mocked Gemini response handling, financial validation, CLI behaviour and evaluation comparisons. No real Gemini API calls or API key are required.
+No Gemini API key or network access is used by tests. Tests use mocked Gemini SDK responses and require neither network access nor a Gemini API key. The stabilised suite contains 69 tests covering PDF extraction, Pydantic schema validation, mocked Gemini response handling, party evidence inference, currency ambiguity handling, financial validation, CLI behaviour and evaluation comparisons. No real Gemini API calls or API key are required.
 
 ## Limitations
 
@@ -230,4 +230,8 @@ Before sending confidential invoices, confirm permission and review Gemini provi
 - Gemini-specific structured transport schemas and SDK error handling are isolated in `app/invoice_extractor.py`.
 - Financial validation preserves review findings instead of rejecting unmodelled legitimate adjustments.
 - Evaluation supports field-level, line-item, evidence, abstention and duplicate-number metrics.
-- Normal unit tests make no Gemini API calls; the current offline suite passes 61 tests.
+- Normal unit tests make no Gemini API calls; the current offline suite passes 69 tests.
+- Evidence field names are approved, evidence must reference extracted fields, important extracted values require evidence, and conflicting evidence is rejected.
+- Supplier and buyer names found verbatim in supplied PDF text receive supporting evidence; unresolved party evidence is preserved as a review marker.
+- Missing supplier or buyer names produce review findings without rejecting nullable party fields.
+- Ambiguous currency symbols remain non-inferred and produce currency review findings rather than an unsupported ISO code.

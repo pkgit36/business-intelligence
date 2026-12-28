@@ -25,7 +25,7 @@ class SuccessfulExtractor:
             "currency": "USD",
             "evidence": [{"field_name": "invoice_number", "page_number": 1, "source_text": "36258"}],
         })
-        return invoice, [1], "gpt-test"
+        return invoice, [1], "gemini-test"
 
 
 class FailingExtractor:
@@ -41,7 +41,8 @@ def test_successful_output_metadata_is_written_without_raw_text(tmp_path: Path) 
     assert result["source_file_name"] == "invoice.pdf"
     assert result["pdf_page_count"] == 1
     assert result["pages_sent_to_model"] == [1]
-    assert result["model_name"] == "gpt-test"
+    assert result["model_name"] == "gemini-test"
+    assert result["processing_status"] == "needs_review"
     assert "raw_text" not in result
 
 

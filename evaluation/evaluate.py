@@ -98,18 +98,24 @@ def compare_fields(invoice: dict, truth: dict) -> tuple[dict[str, dict], dict[st
         "subtotal": "subtotal", "tax_total": "tax_total",
         "discount_total": "discount_total", "total_amount": "total_amount",
     }
-
     metrics: dict[str, dict] = {}
     comparisons: dict[str, bool] = {}
 
-    def add_metric(field_name: str, expected: object, actual: object) -> None:
-        if expected is None:
-            return
-        metric = metrics.setdefault(field_name, {
-            "applicable": 0, "attempted": 0, "correct": 0,
-            "incorrect": 0, "abstentions": 0,
-        })
+    def new_metric() -> dict:
+        return {"applicable": 0, "attempted": 0, "correct": 0, "incorrect": 0,
+                "abstentions": 0, "correct_absences": 0}
+
+    def add_scalar_metric(field_name: str, expected: object, actual: object) -> None:
+        metric = metrics.setdefault(field_name, new_metric())
         metric["applicable"] += 1
+        if expected is None:
+            if actual is None or actual == "":
+                metric["correct_absences"] += 1
+                comparisons[field_name] = True
+            else:
+                metric["incorrect"] += 1
+                comparisons[field_name] = False
+            return
         if actual is None or actual == "":
             metric["abstentions"] += 1
             comparisons[field_name] = False
@@ -137,7 +143,75 @@ def compare_fields(invoice: dict, truth: dict) -> tuple[dict[str, dict], dict[st
             actual = actual.get("name") if isinstance(actual, dict) else actual
             if isinstance(expected, dict):
                 expected = expected.get("name")
-        add_metric(field, expected, actual)
+        add_scalar_metric(field, expected, actual)
+
+    truth_items = truth.get("line_items", truth.get("items"))
+    truth_items = parse_ground_truth_value(truth_items)
+    actual_items = invoice.get("items") if isinstance(invoice.get("items"), list) else []
+    if isinstance(truth_items, list):
+        unmatched_actual = list(range(len(actual_items)))
+        matched_pairs: list[tuple[int, int]] = []
+        missing_indices: list[int] = []
+
+        for ti, expected_item in enumerate(truth_items):
+            if not isinstance(expected_item, dict):
+                continue
+            candidates: list[tuple[int, int, int]] = []
+            for ai in unmatched_actual:
+                actual_item = actual_items[ai]
+                if not isinstance(actual_item, dict):
+                    continue
+                if normalize_text(actual_item.get("description")) != normalize_text(expected_item.get("description")):
+                    continue
+                mismatch_count = sum(
+                    1 for key in ("quantity", "unit_price", "line_total")
+                    if key in expected_item and not scalar_match(key, actual_item.get(key), expected_item[key])
+                )
+                candidates.append((0, mismatch_count, ai))
+            if not candidates:
+                missing_indices.append(ti)
+                continue
+            candidates.sort(key=lambda candidate: (candidate[0], candidate[1], candidate[2]))
+            _, _, ai = candidates[0]
+            unmatched_actual.remove(ai)
+            matched_pairs.append((ti, ai))
+
+        line_metrics = metrics.setdefault("line_items", new_metric())
+        line_metrics.update({
+            "missing_predicted": len(missing_indices),
+            "extra_predicted": len(unmatched_actual),
+            "matched_items": len(matched_pairs),
+        })
+
+        for line_field in ("description", "quantity", "unit_price", "line_total"):
+            field_name = f"line_items.{line_field}"
+            for ti, expected_item in enumerate(truth_items):
+                if not isinstance(expected_item, dict) or line_field not in expected_item:
+                    continue
+                metric = metrics.setdefault(field_name, new_metric())
+                expected = expected_item[line_field]
+                metric["applicable"] += 1
+                matched_ai = next((ai for gt_ai, ai in matched_pairs if gt_ai == ti), None)
+                if matched_ai is None:
+                    metric["abstentions"] += 1
+                    comparisons[field_name] = False
+                    continue
+                actual = actual_items[matched_ai].get(line_field)
+                if expected is None:
+                    if actual is None or actual == "":
+                        metric["correct_absences"] += 1
+                        comparisons[field_name] = True
+                    else:
+                        metric["incorrect"] += 1
+                        comparisons[field_name] = False
+                elif actual is None or actual == "":
+                    metric["abstentions"] += 1
+                    comparisons[field_name] = False
+                else:
+                    metric["attempted"] += 1
+                    matched = scalar_match(line_field, actual, expected)
+                    comparisons[field_name] = matched
+                    metric["correct" if matched else "incorrect"] += 1
 
     for metric in metrics.values():
         applicable = metric["applicable"]
@@ -145,62 +219,6 @@ def compare_fields(invoice: dict, truth: dict) -> tuple[dict[str, dict], dict[st
         metric["coverage"] = round(attempted / applicable, 6) if applicable else None
         metric["conditional_accuracy"] = round(metric["correct"] / attempted, 6) if attempted else None
         metric["abstention_rate"] = round(metric["abstentions"] / applicable, 6) if applicable else None
-
-    truth_items = truth.get("line_items", truth.get("items"))
-    truth_items = parse_ground_truth_value(truth_items)
-    actual_items = invoice.get("items") if isinstance(invoice.get("items"), list) else []
-    if isinstance(truth_items, list):
-        unmatched_actual = list(range(len(actual_items)))
-        unmatched_truth: list[int] = []
-        matched_pairs: list[tuple[int, int]] = []
-
-        def item_key(item: dict) -> tuple:
-            return (normalize_text(item.get("description")), str(item.get("quantity") or ""), str(item.get("unit_price") or ""), str(item.get("line_total") or ""))
-
-        for ti, expected_item in enumerate(truth_items):
-            if not isinstance(expected_item, dict):
-                continue
-            candidates: list[tuple[int, int]] = []
-            for ai in unmatched_actual:
-                actual_item = actual_items[ai]
-                if not isinstance(actual_item, dict):
-                    continue
-                description_match = normalize_text(actual_item.get("description")) == normalize_text(expected_item.get("description"))
-                if description_match:
-                    mismatches = sum(
-                        1 for key in ("quantity", "unit_price", "line_total")
-                        if key in expected_item and not scalar_match(key, actual_item.get(key), expected_item[key])
-                    )
-                    candidates.append((mismatches, ai))
-            if not candidates:
-                unmatched_truth.append(ti)
-                continue
-            candidates.sort(key=lambda pair: (pair[0], pair[1]))
-            _, ai = candidates[0]
-            unmatched_actual.remove(ai)
-            matched_pairs.append((ti, ai))
-
-        line_metrics = metrics.setdefault("line_items", {
-            "applicable": len(truth_items), "attempted": len(matched_pairs),
-            "correct": len(matched_pairs), "incorrect": 0,
-            "abstentions": len(unmatched_truth), "missing_predicted": len(unmatched_truth),
-            "extra_predicted": len(unmatched_actual), "matched_items": len(matched_pairs),
-        })
-        for ti, ai in matched_pairs:
-            expected_item = truth_items[ti]
-            actual_item = actual_items[ai]
-            for line_field in ("description", "quantity", "unit_price", "line_total"):
-                if line_field not in expected_item:
-                    continue
-                field_name = f"line_items.{line_field}"
-                add_metric(field_name, expected_item[line_field], actual_item.get(line_field))
-
-        for metric in metrics.values():
-            applicable = metric["applicable"]
-            attempted = metric["attempted"]
-            metric["coverage"] = round(attempted / applicable, 6) if applicable else None
-            metric["conditional_accuracy"] = round(metric["correct"] / attempted, 6) if attempted else None
-            metric["abstention_rate"] = round(metric["abstentions"] / applicable, 6) if applicable else None
 
     return metrics, comparisons
 
@@ -318,6 +336,23 @@ def existing_result_is_successful(result_path: Path) -> bool:
     return data.get("processing_status") in {"completed", "needs_review"}
 
 
+def load_existing_successful_invoice(document_id: str, result_path: Path) -> object | None:
+    try:
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        if data.get("processing_status") not in {"completed", "needs_review"}:
+            return None
+        invoice_data = data.get("invoice")
+        if not isinstance(invoice_data, dict):
+            return None
+        from app.invoice_schema import InvoiceExtraction
+        invoice = InvoiceExtraction.model_validate(invoice_data)
+        return (document_id, invoice)
+    except Exception:
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.limit < 1:
@@ -356,8 +391,15 @@ def main(argv: list[str] | None = None) -> int:
         document_id = row["document_id"]
         pdf_path = Path(row["pdf_path"])
         result_path = output_dir / f"{document_id}.json"
+        result = None
+        invoice_result = None
+        status = None
+
         if args.skip_completed and existing_result_is_successful(result_path):
             skipped_count += 1
+            skipped_invoice = load_existing_successful_invoice(document_id, result_path)
+            if skipped_invoice is not None:
+                completed_invoices.append(skipped_invoice)
             results.append({"document_id": document_id, "status": "skipped", "processing_time_seconds": 0.0})
             continue
 
@@ -400,31 +442,32 @@ def main(argv: list[str] | None = None) -> int:
 
         record = {"document_id": document_id, "status": status, "processing_time_seconds": result["processing_time_seconds"]}
         truth = ground_truth.get(document_id)
-        if truth:
+        if isinstance(truth, dict):
             record["has_ground_truth"] = True
             if status in {"completed", "needs_review"}:
                 invoice = result.get("invoice", {})
-                field_metrics, comparisons = compare_fields(invoice, truth)
-                record["field_comparisons"] = comparisons
-                record["evidence"] = verify_evidence(invoice, pdf_path, truth)
-                for field_name, metric in field_metrics.items():
-                    aggregate = aggregate_fields.setdefault(field_name, {"applicable": 0, "attempted": 0, "correct": 0, "incorrect": 0, "abstentions": 0})
-                    for key in ("applicable", "attempted", "correct", "incorrect", "abstentions"):
-                        aggregate[key] += metric.get(key, 0)
-                    for key in ("missing_predicted", "extra_predicted", "matched_items"):
-                        aggregate[key] = aggregate.get(key, 0) + metric.get(key, 0)
-                try:
-                    from app.invoice_schema import InvoiceExtraction
-                    completed_invoices.append((document_id, InvoiceExtraction.model_validate(invoice_result["invoice"])))
-                except Exception:
-                    pass
+                if isinstance(invoice, dict):
+                    field_metrics, comparisons = compare_fields(invoice, truth)
+                    record["field_comparisons"] = comparisons
+                    record["evidence"] = verify_evidence(invoice, pdf_path, truth)
+                    successfully_evaluated_count += 1 if field_metrics else 0
+                    for field_name, metric in field_metrics.items():
+                        aggregate = aggregate_fields.setdefault(field_name, {"applicable": 0, "attempted": 0, "correct": 0, "incorrect": 0, "abstentions": 0})
+                        for key in ("applicable", "attempted", "correct", "incorrect", "abstentions"):
+                            aggregate[key] += metric.get(key, 0)
+                        for key in ("missing_predicted", "extra_predicted", "matched_items"):
+                            aggregate[key] = aggregate.get(key, 0) + metric.get(key, 0)
         else:
             record["has_ground_truth"] = False
-            try:
-                from app.invoice_schema import InvoiceExtraction
-                completed_invoices.append((document_id, InvoiceExtraction.model_validate(invoice_result["invoice"])))
-            except Exception:
-                pass
+
+        if status in {"completed", "needs_review"} and isinstance(invoice_result, dict):
+            invoice_data = invoice_result.get("invoice")
+            if isinstance(invoice_data, dict):
+                try:
+                    from app.invoice_schema import InvoiceExtraction
+                    completed_invoices.append((document_id, InvoiceExtraction.model_validate(invoice_data)))
+                except Exception:
+                    pass
         results.append(record)
 
     for metric in aggregate_fields.values():

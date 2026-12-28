@@ -83,3 +83,24 @@ def test_nonfinite_decimal_values_are_rejected(value: str) -> None:
 def test_legitimate_negative_credit_note_values_remain_supported() -> None:
     invoice = InvoiceExtraction.model_validate({"document_type": "credit_note", "subtotal": "-48.71", "items": [{"quantity": "-1", "unit_price": "48.71", "line_total": "-48.71"}]})
     assert invoice.subtotal == Decimal("-48.71")
+
+
+@pytest.mark.parametrize("code", ["USD", "eur", "GBP", "inr"])
+def test_valid_iso_currency_codes_are_accepted(code: str) -> None:
+    invoice = InvoiceExtraction.model_validate({"currency": code})
+    assert invoice.currency == code.upper()
+
+
+@pytest.mark.parametrize("code", ["ABC", "XYZ", "ZZZ"])
+def test_invalid_three_letter_currency_codes_are_rejected(code: str) -> None:
+    with pytest.raises(ValidationError):
+        InvoiceExtraction.model_validate({"currency": code})
+
+
+def test_null_currency_remains_valid() -> None:
+    assert InvoiceExtraction.model_validate({"currency": None}).currency is None
+
+
+def test_shipping_total_is_preserved() -> None:
+    invoice = InvoiceExtraction.model_validate({"shipping_total": "11.13"})
+    assert invoice.shipping_total == Decimal("11.13")

@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from decimal import Decimal
 
 import pytest
 
@@ -334,6 +335,17 @@ def test_ambiguous_currency_symbol_is_normalized() -> None:
     assert "currency" in normalized["missing_or_ambiguous_fields"]
 
 
+def test_shipping_alias_is_normalized_to_shipping_total() -> None:
+    normalized = InvoiceExtractor._normalize_transport_invoice({"shipping_fee": "11.13"})
+    assert normalized["shipping_total"] == "11.13"
+    assert "shipping_fee" not in normalized
+
+
+def test_shipping_evidence_supports_shipping_total() -> None:
+    from app.evidence import evidence_supports_value
+    assert evidence_supports_value("shipping_total", "Shipping: $11.13", "11.13") is True
+
+
 def test_evidence_must_reference_supplied_verbatim_text() -> None:
     invoice = InvoiceExtraction.model_validate({
         "invoice_number": "36258",
@@ -433,3 +445,79 @@ def test_textual_invoice_and_due_dates_gain_matching_evidence() -> None:
 
     assert "missing_evidence:invoice_date" not in parsed.missing_or_ambiguous_fields
     assert "missing_evidence:due_date" not in parsed.missing_or_ambiguous_fields
+
+
+def test_subtotal_evidence_label_is_not_confused_with_total() -> None:
+    from app.evidence import evidence_supports_value
+    assert evidence_supports_value("subtotal", "Subtotal: $100.00\nTax: $10.00\nTotal: $110.00", "100.00") is True
+    assert evidence_supports_value("subtotal", "Total: $100.00", "100.00") is False
+
+
+def test_multi_amount_evidence_without_clear_label_is_unresolved() -> None:
+    from app.evidence import evidence_supports_value
+    assert evidence_supports_value("subtotal", "100.00 10.00 110.00", "100.00") is False
+
+
+def test_identifier_and_party_names_require_token_boundaries() -> None:
+    from app.evidence import evidence_supports_value
+    assert evidence_supports_value("invoice_number", "INV-1", "INV-1") is True
+    assert evidence_supports_value("invoice_number", "INV-100", "INV-1") is False
+    assert evidence_supports_value("supplier.name", "SuperStore", "SuperStore") is True
+    assert evidence_supports_value("supplier.name", "SuperStoreX", "SuperStore") is False
+
+
+def test_invoice_number_hash_prefix_is_supported() -> None:
+    from app.evidence import evidence_supports_value
+
+    assert evidence_supports_value("invoice_number", "# 36258", "36258") is True
+    assert evidence_supports_value("invoice_number", "Invoice # 36258", "36258") is True
+    assert evidence_supports_value("invoice_number", "Order 36258", "36258") is False
+
+
+def test_party_alias_and_canonical_evidence_do_not_conflict() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "buyer": {"name": "Aaron Bergman"},
+        "evidence": [
+            {"field_name": "buyer", "page_number": 1, "source_text": "Aaron Bergman"},
+            {"field_name": "buyer.name", "page_number": 1, "source_text": "Aaron Bergman"},
+        ],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([
+        PageInput(1, "Aaron Bergman"),
+    ])
+    assert parsed.buyer.name == "Aaron Bergman"
+
+
+def test_summary_shipping_amount_is_corrected_from_footer_labels() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "subtotal": "48.71", "tax_total": "11.13", "discount_total": "9.74",
+        "shipping_total": "50.10", "total_amount": "50.10",
+        "evidence": [{"field_name": "shipping_total", "page_number": 1, "source_text": "$50.10"}],
+    })
+    page = PageInput(1, "$48.71\n$9.74\n$11.13\n$50.10\nSubtotal:\nDiscount (20%):\nShipping:\nTotal:")
+
+    InvoiceExtractor._correct_summary_amounts(invoice, [page])
+
+    assert invoice.shipping_total == Decimal("11.13")
+    assert invoice.tax_total is None
+
+
+def test_multiline_supplier_evidence_is_verified_line_aware() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "supplier": {"name": "Your Business Name"},
+        "evidence": [{
+            "field_name": "supplier",
+            "page_number": 1,
+            "source_text": "Your Business Name\n1 Main St.\nBevery Hills, CA 90210",
+        }],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([
+        PageInput(1, "Your Business Name\n1 Main St.\nBevery Hills, CA 90210"),
+    ])
+    assert parsed.supplier.name == "Your Business Name"

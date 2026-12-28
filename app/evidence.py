@@ -41,7 +41,7 @@ def resolve_field(invoice: object, field_name: str) -> tuple[bool, object | None
 
     scalar = {
         "document_type", "invoice_number", "invoice_date", "due_date", "currency",
-        "subtotal", "tax_total", "discount_total", "total_amount", "payment_status",
+        "subtotal", "tax_total", "discount_total", "shipping_total", "total_amount", "payment_status",
         "supplier.name", "supplier.tax_id", "supplier.email", "supplier.address",
         "buyer.name", "buyer.tax_id", "buyer.email", "buyer.address",
     }
@@ -91,12 +91,45 @@ def evidence_supports_value(field_name: str, evidence_text: str, value: object) 
     if not snippet:
         return False
 
-    if field_name in {"subtotal", "tax_total", "discount_total", "total_amount", "quantity", "unit_price", "line_total", "rate", "amount"} or field_name.endswith((".quantity", ".unit_price", ".line_total", ".rate", ".amount")):
+    if field_name in {"subtotal", "tax_total", "discount_total", "shipping_total", "total_amount", "quantity",
+                      "unit_price", "line_total", "rate", "amount"} or field_name.endswith((".quantity", ".unit_price", ".line_total", ".rate", ".amount")):
         expected = normalize_money(value)
         if expected is None:
             return False
-        # Evidence snippet must contain a number equal to the extracted value, not merely any number.
+
+        label_map = {
+            "subtotal": ("subtotal", "sub total"),
+            "tax_total": ("tax total", "total tax", "tax"),
+            "discount_total": ("discount",),
+            "shipping_total": ("shipping", "freight", "delivery"),
+            "total_amount": ("total due", "balance due", "grand total", "invoice total", "total"),
+        }
+        labels = label_map.get(field_name)
+        if labels:
+            lowered = normalize_text(evidence_text)
+            if any(label in lowered for label in labels):
+                labelled_lines: list[str] = []
+                matching_lines: list[str] = []
+                for line in (evidence_text.splitlines() or [evidence_text]):
+                    line_lower = normalize_text(line)
+                    found_label = next((label for label in labels if label in line_lower), None)
+                    if found_label:
+                        labelled_lines.append(line_lower)
+                        candidates = re.findall(r"-?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)", line)
+                        if expected in [normalize_money(candidate) for candidate in candidates]:
+                            matching_lines.append(line_lower)
+                if len(labelled_lines) == 1 and len(matching_lines) == 1:
+                    return True
+                return False
+
+            known_labels = ("subtotal", "sub total", "tax", "discount", "shipping", "freight", "delivery",
+                            "total due", "balance due", "grand total", "invoice total", "total")
+            if any(label in lowered for label in known_labels):
+                return False
+
         candidates = re.findall(r"-?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)", evidence_text)
+        if len(candidates) > 1:
+            return False
         for candidate in candidates:
             if normalize_money(candidate) == expected:
                 return True
@@ -126,5 +159,23 @@ def evidence_supports_value(field_name: str, evidence_text: str, value: object) 
         if expected in evidence_text:
             return True
         return False
+
+    if field_name == "invoice_number":
+        expected = normalize_text(value)
+        snippet_normalized = normalize_text(evidence_text)
+        if not expected:
+            return False
+        if re.fullmatch(re.escape(expected), snippet_normalized):
+            return True
+        cleaned = re.sub(r"^(?:invoice(?:\s+(?:no\.?|number|num|#))?|no\.?|number|num)?\s*[#:]?\s*", "", snippet_normalized)
+        return re.fullmatch(re.escape(expected), cleaned) is not None
+
+    if field_name in {"supplier.name", "buyer.name"}:
+        expected = normalize_text(value)
+        snippet_normalized = normalize_text(evidence_text)
+        if not expected:
+            return False
+        pattern = r"(?<![A-Za-z0-9])" + re.escape(expected) + r"(?![A-Za-z0-9])"
+        return re.search(pattern, snippet_normalized) is not None
 
     return normalize_text(value) == snippet or normalize_text(value) in snippet

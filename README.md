@@ -115,7 +115,7 @@ The test suite creates synthetic PDFs locally and covers:
 - UTF-8 JSON and text serialization
 - 1-based page numbering
 
-No Gemini API key or network access is used by tests. Tests use mocked Gemini SDK responses and require neither network access nor a Gemini API key. The stabilised suite contains 83 tests covering PDF extraction, Pydantic schema validation, mocked Gemini response handling, party evidence inference, currency ambiguity handling, financial validation, CLI behaviour and evaluation comparisons. No real Gemini API calls or API key are required.
+No Gemini API key or network access is used by tests. Tests use mocked Gemini SDK responses and require neither network access nor a Gemini API key. The stabilised suite contains 101 tests covering PDF extraction, Pydantic schema validation, mocked Gemini response handling, party evidence inference, currency ambiguity handling, financial validation, CLI behaviour and evaluation comparisons. No real Gemini API calls or API key are required.
 
 ## Limitations
 
@@ -230,7 +230,11 @@ Before sending confidential invoices, confirm permission and review Gemini provi
 - Gemini-specific structured transport schemas and SDK error handling are isolated in `app/invoice_extractor.py`.
 - Financial validation preserves review findings instead of rejecting unmodelled legitimate adjustments.
 - Evaluation supports field-level, line-item, evidence, abstention and duplicate-number metrics.
-- Normal unit tests make no Gemini API calls; the current offline suite passes 83 tests.
+- Normal unit tests make no Gemini API calls; the current offline suite passes 101 tests.
 - Evidence is field-specific and indexed paths are validated against actual collection indexes and values.
 - Evaluation reports coverage, conditional accuracy, abstention, and attempt counts separately.
 - Evaluation skip behavior retries failed or malformed results and skips only completed or needs-review results.
+- Ambiguous currency symbols remain non-inferred and produce currency review findings rather than an unsupported ISO code.
+- Evaluation counts only usable field comparisons as successfully evaluated and separates explicitly null ground truth from missing keys.
+- Duplicate detection includes only valid completed or needs-review invoices, including validated skipped existing results.
+- Monetary evidence uses label associations, and invoice identifiers and party names use field-appropriate exact matching.

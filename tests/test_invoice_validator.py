@@ -176,3 +176,13 @@ def test_missing_evidence_labels_create_review_findings() -> None:
     findings = validate_invoice(invoice)
     evidence_findings = [finding for finding in findings if finding.code == "missing_field_evidence"]
     assert len(evidence_findings) == 2
+
+
+def test_shipping_reconciles_with_subtotal_discount_and_total() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1", "invoice_date": "2012-03-06", "currency": "USD",
+        "subtotal": "48.71", "tax_total": "0", "discount_total": "9.74",
+        "shipping_total": "11.13", "total_amount": "50.10",
+    })
+    findings = findings_for(invoice)
+    assert "total_not_fully_reconcilable" not in findings

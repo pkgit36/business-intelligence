@@ -8,6 +8,22 @@ from datetime import date
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+ISO_4217_CODES = frozenset({
+    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+    "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD",
+    "CAD", "CDF", "CHE", "CHF", "CHW", "CLF", "CLP", "CNY", "COP", "COU", "CRC", "CUP", "CVE", "CZK",
+    "DJF", "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "EUR",
+    "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD",
+    "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK",
+    "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW", "KRW", "KWD", "KYD", "KZT",
+    "LAK", "LBP", "LKR", "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MXV", "MYR", "MZN",
+    "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR", "RON", "RSD", "RUB", "RWF",
+    "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SVC", "SYP", "SZL",
+    "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "USN", "UYI", "UYU", "UYW", "UZS",
+    "VED", "VES", "VND", "VUV", "WST", "XAF", "XAG", "XAU", "XBA", "XBB", "XBC", "XBD", "XCD", "XDR", "XOF", "XPD", "XPF", "XPT", "XSU", "XTS", "XUA",
+    "YER", "ZAR", "ZMW", "ZWG",
+})
+
 
 class StrictModel(BaseModel):
     """Base model that forbids fields not defined by the canonical schema."""
@@ -87,6 +103,7 @@ class InvoiceExtraction(StrictModel):
     subtotal: Decimal | None = None
     tax_total: Decimal | None = None
     discount_total: Decimal | None = None
+    shipping_total: Decimal | None = None
     total_amount: Decimal | None = None
     payment_status: PaymentStatus = PaymentStatus.unknown
     items: list[LineItem] = Field(default_factory=list)
@@ -104,9 +121,11 @@ class InvoiceExtraction(StrictModel):
         value = value.strip().upper()
         if len(value) != 3 or not value.isalpha():
             raise ValueError("currency must be a 3-letter ISO 4217 code")
+        if value not in ISO_4217_CODES:
+            raise ValueError("currency must be a valid ISO 4217 code")
         return value
 
-    @field_validator("subtotal", "tax_total", "discount_total", "total_amount")
+    @field_validator("subtotal", "tax_total", "discount_total", "shipping_total", "total_amount")
     @classmethod
     def monetary_values_must_be_finite(cls, value: Decimal | None) -> Decimal | None:
         return finite_decimal(value)

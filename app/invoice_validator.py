@@ -65,7 +65,8 @@ def validate_invoice(
         invoice.total_amount,
     )):
         discount = invoice.discount_total or Decimal("0")
-        expected = invoice.subtotal + invoice.tax_total - discount
+        shipping = invoice.shipping_total or Decimal("0")
+        expected = invoice.subtotal + invoice.tax_total - discount + shipping
         difference = abs(expected - invoice.total_amount)
         if difference > tolerance:
             code = "rounding_difference" if difference <= tolerance * Decimal("2") else "total_not_fully_reconcilable"
@@ -81,6 +82,7 @@ def validate_invoice(
         invoice.subtotal,
         invoice.tax_total,
         invoice.discount_total,
+        invoice.shipping_total,
         invoice.total_amount,
     )
     if not is_credit:

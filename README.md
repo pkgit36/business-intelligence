@@ -1,9 +1,8 @@
-# Business Intelligence Platform — Milestone 1
+# Business Intelligence Platform — Milestones 1–2
 
-This repository implements the PDF selectable-text extraction milestone only.
-It opens digitally generated PDFs with PyMuPDF, extracts text page by page, reports
-metadata and textless pages, and writes UTF-8 text or JSON. It does not perform OCR,
-AI interpretation, persistence, or any later-milestone infrastructure.
+This repository implements Milestone 1 selectable-text PDF extraction and the Milestone 2 local Gemini invoice-extraction workflow.
+It can extract PDF text page by page, parse invoices into a strict Pydantic domain model, validate financial consistency, and write UTF-8 JSON.
+It does not perform OCR, database persistence, API hosting, RAG, or later-milestone infrastructure.
 
 ## Requirements
 
@@ -116,7 +115,7 @@ The test suite creates synthetic PDFs locally and covers:
 - UTF-8 JSON and text serialization
 - 1-based page numbering
 
-No Gemini API key or network access is used by tests.
+No Gemini API key or network access is used by tests. Tests use mocked Gemini SDK responses and require neither network access nor a Gemini API key. The stabilised suite contains 61 tests covering PDF extraction, Pydantic schema validation, mocked Gemini response handling, financial validation, CLI behaviour and evaluation comparisons. No real Gemini API calls or API key are required.
 
 ## Limitations
 
@@ -147,7 +146,17 @@ Install the dependencies:
 Copy-Item .env.example .env
 ```
 
-Set `GEMINI_API_KEY` in `.env`. Create a key in Google AI Studio: https://aistudio.google.com/apikey. `GEMINI_MODEL` defaults to `gemini-3.8-flash` but this model name is configurable and may vary by project entitlement.
+Set the following variables in `.env`:
+
+```dotenv
+GEMINI_API_KEY=replace_me
+GEMINI_MODEL=gemini-3.8-flash
+MAX_INPUT_CHARS=500000
+VALIDATION_TOLERANCE=0.01
+```
+
+Create a key in Google AI Studio: https://aistudio.google.com/apikey.
+`GEMINI_MODEL` is an example default only and must be available to the configured project. `MAX_INPUT_CHARS` prevents an oversized request, and `VALIDATION_TOLERANCE` controls Decimal reconciliation tolerance.
 
 ## Process one approved invoice
 
@@ -187,6 +196,21 @@ API calls require explicit opt-in:
 
 Do not send confidential invoices until permission and provider data handling have been confirmed. Ground-truth accuracy is not inferred from successful JSON parsing.
 
+## Clean environment verification
+
+```powershell
+python -m venv .venv-clean
+& ".\.venv-clean\Scripts\python.exe" -m pip install --upgrade pip
+& ".\.venv-clean\Scripts\python.exe" -m pip install -r requirements.txt
+& ".\.venv-clean\Scripts\python.exe" -m pytest -q
+```
+
+Clean verification is offline and does not call Gemini.
+
+## Evaluation metrics
+
+Controlled evaluation reports field-level text and Decimal comparisons, line-item fields, evidence support, document success/failure/skipped counts, processing time, abstention behaviour and duplicate invoice numbers. Accuracy metrics are emitted only when manually verified ground truth is supplied.
+
 ## Gemini troubleshooting
 
 - Missing key: set `GEMINI_API_KEY` in `.env`.
@@ -198,3 +222,12 @@ Do not send confidential invoices until permission and provider data handling ha
 - Unit tests never call Gemini and require no key.
 
 Before sending confidential invoices, confirm permission and review Gemini provider data use, retention, pricing, and quota terms.
+
+## Stabilisation status
+
+- PyMuPDF is imported through the supported `pymupdf` module.
+- The canonical `InvoiceExtraction` Pydantic model remains independent of Gemini-specific types.
+- Gemini-specific structured transport schemas and SDK error handling are isolated in `app/invoice_extractor.py`.
+- Financial validation preserves review findings instead of rejecting unmodelled legitimate adjustments.
+- Evaluation supports field-level, line-item, evidence, abstention and duplicate-number metrics.
+- Normal unit tests make no Gemini API calls; the current offline suite passes 61 tests.

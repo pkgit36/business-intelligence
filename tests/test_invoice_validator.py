@@ -87,3 +87,53 @@ def test_total_mismatch_has_unreconciled_warning_not_error() -> None:
     })
     findings = findings_for(invoice)
     assert findings["total_not_fully_reconcilable"] == "warning"
+
+
+def test_quantity_times_unit_price_mismatch_is_warning() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1", "invoice_date": "2024-01-01", "currency": "USD",
+        "items": [{"quantity": "2", "unit_price": "10.00", "line_total": "25.00"}],
+    })
+    assert findings_for(invoice).get("line_quantity_price_mismatch") == "warning"
+
+
+def test_multiple_taxes_are_summed() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1", "invoice_date": "2024-01-01", "currency": "USD",
+        "tax_total": "15.00",
+        "tax_details": [{"tax_type": "GST", "amount": "10.00"}, {"tax_type": "VAT", "amount": "5.00"}],
+    })
+    assert "tax_total_mismatch" not in findings_for(invoice)
+
+
+def test_discount_and_freight_reconciliation_preserve_warning_only() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1", "invoice_date": "2024-01-01", "currency": "USD",
+        "subtotal": "100.00", "tax_total": "10.00", "discount_total": "5.00", "total_amount": "115.00",
+    })
+    assert findings_for(invoice).get("total_not_fully_reconcilable") == "warning"
+
+
+def test_small_rounding_difference_is_classified_separately() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1", "invoice_date": "2024-01-01", "currency": "USD",
+        "subtotal": "100.00", "tax_total": "10.00", "discount_total": "5.00", "total_amount": "105.02",
+    })
+    assert findings_for(invoice).get("rounding_difference") == "warning"
+
+
+def test_negative_line_value_warning_is_not_failure() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "1", "invoice_date": "2024-01-01", "currency": "USD",
+        "items": [{"quantity": "1", "unit_price": "-10.00", "line_total": "-10.00"}],
+    })
+    assert findings_for(invoice).get("negative_line_value") == "warning"
+
+
+def test_duplicate_invoice_numbers_are_reported_at_dataset_level() -> None:
+    from app.invoice_validator import find_duplicate_invoice_numbers
+
+    first = InvoiceExtraction.model_validate({"invoice_number": " INV-001 "})
+    second = InvoiceExtraction.model_validate({"invoice_number": "inv-001"})
+    duplicates = find_duplicate_invoice_numbers([("a.pdf", first), ("b.pdf", second)])
+    assert duplicates == [{"invoice_number": "inv-001", "document_ids": ["a.pdf", "b.pdf"], "count": 2}]

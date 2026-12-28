@@ -40,6 +40,25 @@ Obtain explicit permission before sending confidential invoices to the provider.
 
 The script stops at the configured `--limit`; it does not process an entire dataset by default. `--skip-completed` avoids repeating documents.
 
+## Evaluation metrics
+
+When manually verified ground truth is supplied, the summary compares:
+
+- Invoice number and invoice date
+- Supplier and buyer names
+- Currency and subtotal
+- Tax total and discount
+- Total amount
+- Line description, quantity, unit price and line total
+
+Text fields use normalised exact comparison. Money and quantity fields use Decimal comparisons with a configurable `0.01` tolerance. Evidence entries are checked against the extracted source page text. The summary includes field accuracy, abstention accuracy, completed/failed/skipped/dry-run counts, average processing time, evidence support rate and duplicate invoice numbers.
+
+No accuracy values are treated as meaningful if ground truth is absent.
+
+## Exit behavior
+
+Per-document API failures are preserved in the summary and written as separate failed records. Invalid manifests, missing manifests or ground-truth files, invalid limits and output-directory setup failures return a non-zero process status. Errors are sanitised and never include API keys or raw invoice text.
+
 ## Ground truth
 
 Manually verified labels can be JSONL or CSV keyed by `document_id`. Accuracy must be calculated against those labels; successful JSON parsing is not accuracy evidence.

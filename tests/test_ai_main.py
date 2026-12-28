@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import pymupdf
+import pytest
+from pydantic import ValidationError
 
 from app.ai_main import process_invoice
 from app.config import Settings
@@ -66,3 +68,14 @@ def test_api_failure_is_propagated(tmp_path: Path) -> None:
         assert str(exc) == "Mock API failure"
     else:
         raise AssertionError("Expected API failure")
+
+
+def test_invalid_max_input_chars_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, gemini_api_key="test", max_input_chars=0)
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-0.01"])
+def test_invalid_validation_tolerance_is_rejected(value: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, gemini_api_key="test", validation_tolerance=value)

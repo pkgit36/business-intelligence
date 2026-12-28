@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 import time
 from decimal import Decimal
@@ -25,7 +26,15 @@ def load_ground_truth(path: str | None) -> dict[str, dict]:
         raise FileNotFoundError(f"Ground truth file does not exist: {truth_path}")
     if truth_path.suffix.lower() == ".csv":
         with truth_path.open("r", encoding="utf-8", newline="") as handle:
-            return {row["document_id"]: dict(row) for row in csv.DictReader(handle)}
+            records = {}
+            for row in csv.DictReader(handle):
+                document_id = str(row.get("document_id", "")).strip()
+                if not document_id:
+                    raise ValueError("ground-truth document_id is empty")
+                if document_id in records:
+                    raise ValueError(f"duplicate ground-truth document_id: {document_id}")
+                records[document_id] = dict(row)
+            return records
 
     records: dict[str, dict] = {}
     with truth_path.open("r", encoding="utf-8") as handle:
@@ -33,11 +42,17 @@ def load_ground_truth(path: str | None) -> dict[str, dict]:
             for line in handle:
                 if line.strip():
                     item = json.loads(line)
-                    records[str(item["document_id"])] = item
+                    document_id = str(item["document_id"])
+                    if document_id in records:
+                        raise ValueError(f"duplicate ground-truth document_id: {document_id}")
+                    records[document_id] = item
         else:
             data = json.loads(handle.read())
             for item in data if isinstance(data, list) else data.values():
-                records[str(item["document_id"])] = item
+                document_id = str(item["document_id"])
+                if document_id in records:
+                    raise ValueError(f"duplicate ground-truth document_id: {document_id}")
+                records[document_id] = item
     return records
 
 
@@ -78,83 +93,154 @@ def parse_ground_truth_value(value: object) -> object:
 
 def compare_fields(invoice: dict, truth: dict) -> tuple[dict[str, dict], dict[str, bool]]:
     field_map = {
-        "invoice_number": "invoice_number",
-        "invoice_date": "invoice_date",
-        "supplier": "supplier",
-        "buyer": "buyer",
-        "currency": "currency",
-        "subtotal": "subtotal",
-        "tax_total": "tax_total",
-        "discount": "discount_total",
-        "total_amount": "total_amount",
+        "invoice_number": "invoice_number", "invoice_date": "invoice_date",
+        "supplier": "supplier", "buyer": "buyer", "currency": "currency",
+        "subtotal": "subtotal", "tax_total": "tax_total",
+        "discount_total": "discount_total", "total_amount": "total_amount",
     }
+
     metrics: dict[str, dict] = {}
     comparisons: dict[str, bool] = {}
 
+    def add_metric(field_name: str, expected: object, actual: object) -> None:
+        if expected is None:
+            return
+        metric = metrics.setdefault(field_name, {
+            "applicable": 0, "attempted": 0, "correct": 0,
+            "incorrect": 0, "abstentions": 0,
+        })
+        metric["applicable"] += 1
+        if actual is None or actual == "":
+            metric["abstentions"] += 1
+            comparisons[field_name] = False
+            return
+        metric["attempted"] += 1
+        matched = scalar_match(field_name, actual, expected)
+        comparisons[field_name] = matched
+        metric["correct" if matched else "incorrect"] += 1
+
     for field, invoice_key in field_map.items():
-        if field not in truth:
+        truth_key = field
+        if field == "discount_total":
+            if "discount_total" in truth:
+                truth_key = "discount_total"
+            elif "discount" in truth:
+                truth_key = "discount"
+            else:
+                continue
+        elif field not in truth:
             continue
-        expected = parse_ground_truth_value(truth[field])
+
+        expected = parse_ground_truth_value(truth[truth_key])
         actual = invoice.get(invoice_key)
         if field in {"supplier", "buyer"}:
-            actual_value = actual.get("name") if isinstance(actual, dict) else actual
-            expected_value = expected.get("name") if isinstance(expected, dict) else expected
-        else:
-            actual_value = actual
-            expected_value = expected
-        matched = scalar_match(field, actual_value, expected_value)
-        comparisons[field] = matched
-        metrics.setdefault(field, {"compared": 0, "matched": 0, "abstentions": 0})
-        metrics[field]["compared"] += 1
-        metrics[field]["matched"] += int(matched)
-        if expected_value in (None, "") and actual_value in (None, ""):
-            metrics[field]["abstentions"] += 1
+            actual = actual.get("name") if isinstance(actual, dict) else actual
+            if isinstance(expected, dict):
+                expected = expected.get("name")
+        add_metric(field, expected, actual)
 
-    line_truth = parse_ground_truth_value(truth.get("line_items", truth.get("items")))
-    if isinstance(line_truth, list):
-        actual_items = invoice.get("items") if isinstance(invoice.get("items"), list) else []
-        for index, expected_item in enumerate(line_truth):
-            actual_item = actual_items[index] if index < len(actual_items) else {}
+    for metric in metrics.values():
+        applicable = metric["applicable"]
+        attempted = metric["attempted"]
+        metric["coverage"] = round(attempted / applicable, 6) if applicable else None
+        metric["conditional_accuracy"] = round(metric["correct"] / attempted, 6) if attempted else None
+        metric["abstention_rate"] = round(metric["abstentions"] / applicable, 6) if applicable else None
+
+    truth_items = truth.get("line_items", truth.get("items"))
+    truth_items = parse_ground_truth_value(truth_items)
+    actual_items = invoice.get("items") if isinstance(invoice.get("items"), list) else []
+    if isinstance(truth_items, list):
+        unmatched_actual = list(range(len(actual_items)))
+        unmatched_truth: list[int] = []
+        matched_pairs: list[tuple[int, int]] = []
+
+        def item_key(item: dict) -> tuple:
+            return (normalize_text(item.get("description")), str(item.get("quantity") or ""), str(item.get("unit_price") or ""), str(item.get("line_total") or ""))
+
+        for ti, expected_item in enumerate(truth_items):
             if not isinstance(expected_item, dict):
                 continue
+            candidates: list[tuple[int, int]] = []
+            for ai in unmatched_actual:
+                actual_item = actual_items[ai]
+                if not isinstance(actual_item, dict):
+                    continue
+                description_match = normalize_text(actual_item.get("description")) == normalize_text(expected_item.get("description"))
+                if description_match:
+                    mismatches = sum(
+                        1 for key in ("quantity", "unit_price", "line_total")
+                        if key in expected_item and not scalar_match(key, actual_item.get(key), expected_item[key])
+                    )
+                    candidates.append((mismatches, ai))
+            if not candidates:
+                unmatched_truth.append(ti)
+                continue
+            candidates.sort(key=lambda pair: (pair[0], pair[1]))
+            _, ai = candidates[0]
+            unmatched_actual.remove(ai)
+            matched_pairs.append((ti, ai))
+
+        line_metrics = metrics.setdefault("line_items", {
+            "applicable": len(truth_items), "attempted": len(matched_pairs),
+            "correct": len(matched_pairs), "incorrect": 0,
+            "abstentions": len(unmatched_truth), "missing_predicted": len(unmatched_truth),
+            "extra_predicted": len(unmatched_actual), "matched_items": len(matched_pairs),
+        })
+        for ti, ai in matched_pairs:
+            expected_item = truth_items[ti]
+            actual_item = actual_items[ai]
             for line_field in ("description", "quantity", "unit_price", "line_total"):
                 if line_field not in expected_item:
                     continue
                 field_name = f"line_items.{line_field}"
-                matched = scalar_match(line_field, actual_item.get(line_field), expected_item[line_field])
-                comparisons[field_name] = matched
-                metrics.setdefault(field_name, {"compared": 0, "matched": 0, "abstentions": 0})
-                metrics[field_name]["compared"] += 1
-                metrics[field_name]["matched"] += int(matched)
-                if expected_item[line_field] in (None, "") and actual_item.get(line_field) in (None, ""):
-                    metrics[field_name]["abstentions"] += 1
+                add_metric(field_name, expected_item[line_field], actual_item.get(line_field))
 
-    for metric in metrics.values():
-        compared = metric["compared"]
-        metric["accuracy"] = round(metric["matched"] / compared, 6) if compared else None
-        metric["abstention_accuracy"] = round(metric["abstentions"] / compared, 6) if compared else None
+        for metric in metrics.values():
+            applicable = metric["applicable"]
+            attempted = metric["attempted"]
+            metric["coverage"] = round(attempted / applicable, 6) if applicable else None
+            metric["conditional_accuracy"] = round(metric["correct"] / attempted, 6) if attempted else None
+            metric["abstention_rate"] = round(metric["abstentions"] / applicable, 6) if applicable else None
+
     return metrics, comparisons
 
 
-def verify_evidence(invoice: dict, pdf_path: Path) -> dict:
+def verify_evidence(invoice: dict, pdf_path: Path, truth: dict | None = None) -> dict:
     evidence = invoice.get("evidence") if isinstance(invoice.get("evidence"), list) else []
     if not evidence:
-        return {"supported": 0, "verified": 0, "support_rate": None}
+        return {"supported": 0, "verified": 0, "different_from_label": 0, "support_rate": None}
     try:
         from app.pdf_reader import extract_pdf_text
+        from app.evidence import evidence_supports_value, resolve_field
         extracted = extract_pdf_text(pdf_path)
-        page_text = {page["page_number"]: normalize_text(page["text"]) for page in extracted["pages"]}
+        page_text = {page["page_number"]: page["text"] for page in extracted["pages"]}
     except Exception:
-        return {"supported": 0, "verified": 0, "support_rate": None}
+        return {"supported": 0, "verified": 0, "different_from_label": 0, "support_rate": None}
 
-    total = len([item for item in evidence if isinstance(item, dict)])
-    verified = sum(
-        1 for item in evidence
-        if isinstance(item, dict)
-        and normalize_text(item.get("source_text"))
-        and normalize_text(item.get("source_text")) in page_text.get(item.get("page_number"), "")
-    )
-    return {"supported": total, "verified": verified, "support_rate": round(verified / total, 6) if total else None}
+    valid = [item for item in evidence if isinstance(item, dict)]
+    verified = 0
+    different = 0
+    for item in valid:
+        field_name = item.get("field_name")
+        page = item.get("page_number")
+        source = item.get("source_text")
+        page_text_value = page_text.get(page)
+        if not isinstance(field_name, str) or not isinstance(source, str) or not isinstance(page_text_value, str):
+            continue
+        if normalize_text(source) not in normalize_text(page_text_value):
+            continue
+        resolution_name = "supplier.name" if field_name == "supplier" else "buyer.name" if field_name == "buyer" else field_name
+        resolved, value = resolve_field(invoice, resolution_name)
+        if resolved and evidence_supports_value(resolution_name, source, value):
+            verified += 1
+        if truth:
+            truth_field = "discount_total" if resolution_name == "discount_total" else resolution_name
+            if truth_field in truth:
+                truth_value = truth[truth_field]
+                if truth_value is not None and not evidence_supports_value(resolution_name, source, truth_value):
+                    different += 1
+    total = len(valid)
+    return {"supported": total, "verified": verified, "different_from_label": different, "support_rate": round(verified / total, 6) if total else None}
 
 
 def sanitize_evaluation_error(exc: Exception) -> dict:
@@ -190,6 +276,48 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+SAFE_DOCUMENT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def validate_manifest(manifest: Path) -> tuple[list[dict], list[dict]]:
+    valid: list[dict] = []
+    invalid: list[dict] = []
+    try:
+        with manifest.open("r", encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames is None or not {"document_id", "pdf_path"}.issubset(set(reader.fieldnames)):
+                raise ValueError("manifest requires document_id and pdf_path headers")
+            for row_number, row in enumerate(reader, start=2):
+                document_id = (row.get("document_id") or "").strip()
+                pdf_text = (row.get("pdf_path") or "").strip()
+                reason = None
+                if not document_id or not pdf_text:
+                    reason = "document_id and pdf_path must be non-empty"
+                elif not SAFE_DOCUMENT_ID.fullmatch(document_id):
+                    reason = "document_id contains unsafe characters"
+                else:
+                    pdf_path = Path(pdf_text)
+                    if not pdf_path.is_file():
+                        reason = "pdf_path does not exist or is not a file"
+                if reason:
+                    invalid.append({"row": row_number, "document_id": document_id, "error": reason})
+                else:
+                    valid.append({"document_id": document_id, "pdf_path": str(pdf_path)})
+    except (OSError, csv.Error) as exc:
+        raise ValueError(f"unable to read manifest: {exc.__class__.__name__}") from exc
+    return valid, invalid
+
+
+def existing_result_is_successful(result_path: Path) -> bool:
+    try:
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    return data.get("processing_status") in {"completed", "needs_review"}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.limit < 1:
@@ -202,16 +330,14 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = Path(args.output_dir)
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
-        with manifest.open("r", encoding="utf-8", newline="") as handle:
-            rows = list(csv.DictReader(handle))
-    except (OSError, csv.Error) as exc:
-        print(f"Evaluation could not run: {exc.__class__.__name__}: {exc}", file=sys.stderr)
+        rows, invalid_rows = validate_manifest(manifest)
+    except (OSError, ValueError) as exc:
+        print(f"Evaluation could not run: {exc}", file=sys.stderr)
         return 1
-
     try:
         ground_truth = load_ground_truth(args.ground_truth)
-    except (FileNotFoundError, json.JSONDecodeError, csv.Error) as exc:
-        print(f"Evaluation could not run: ground truth invalid: {exc.__class__.__name__}", file=sys.stderr)
+    except (FileNotFoundError, json.JSONDecodeError, csv.Error, KeyError, ValueError) as exc:
+        print(f"Evaluation could not run: ground truth invalid: {exc.__class__.__name__}: {exc}", file=sys.stderr)
         return 1
 
     selected = rows[: args.limit]
@@ -219,6 +345,9 @@ def main(argv: list[str] | None = None) -> int:
     completed_count = 0
     failed_count = 0
     skipped_count = 0
+    needs_review_count = 0
+    attempted_count = 0
+    successfully_evaluated_count = 0
     aggregate_fields: dict[str, dict] = {}
     total_processing_time = 0.0
     completed_invoices: list[tuple[str, object]] = []
@@ -227,9 +356,9 @@ def main(argv: list[str] | None = None) -> int:
         document_id = row["document_id"]
         pdf_path = Path(row["pdf_path"])
         result_path = output_dir / f"{document_id}.json"
-        if args.skip_completed and result_path.exists():
+        if args.skip_completed and existing_result_is_successful(result_path):
             skipped_count += 1
-            results.append({"document_id": document_id, "status": "skipped_completed"})
+            results.append({"document_id": document_id, "status": "skipped", "processing_time_seconds": 0.0})
             continue
 
         started = time.monotonic()
@@ -242,11 +371,17 @@ def main(argv: list[str] | None = None) -> int:
             }
             status = "dry_run"
         else:
+            attempted_count += 1
             try:
                 invoice_result = process_invoice(pdf_path)
+                pipeline_status = str(invoice_result.get("processing_status", "completed"))
+                if pipeline_status == "needs_review":
+                    status = "needs_review"
+                    needs_review_count += 1
+                else:
+                    status = "completed"
+                    completed_count += 1
                 result = {"document_id": document_id, **invoice_result, "api_called": True}
-                status = "completed"
-                completed_count += 1
             except Exception as exc:
                 result = {
                     "document_id": document_id,
@@ -267,34 +402,49 @@ def main(argv: list[str] | None = None) -> int:
         truth = ground_truth.get(document_id)
         if truth:
             record["has_ground_truth"] = True
-            if status == "completed":
+            if status in {"completed", "needs_review"}:
                 invoice = result.get("invoice", {})
                 field_metrics, comparisons = compare_fields(invoice, truth)
                 record["field_comparisons"] = comparisons
-                record["evidence"] = verify_evidence(invoice, pdf_path)
+                record["evidence"] = verify_evidence(invoice, pdf_path, truth)
                 for field_name, metric in field_metrics.items():
-                    aggregate = aggregate_fields.setdefault(field_name, {"compared": 0, "matched": 0, "abstentions": 0})
-                    aggregate["compared"] += metric["compared"]
-                    aggregate["matched"] += metric["matched"]
-                    aggregate["abstentions"] += metric["abstentions"]
+                    aggregate = aggregate_fields.setdefault(field_name, {"applicable": 0, "attempted": 0, "correct": 0, "incorrect": 0, "abstentions": 0})
+                    for key in ("applicable", "attempted", "correct", "incorrect", "abstentions"):
+                        aggregate[key] += metric.get(key, 0)
+                    for key in ("missing_predicted", "extra_predicted", "matched_items"):
+                        aggregate[key] = aggregate.get(key, 0) + metric.get(key, 0)
                 try:
                     from app.invoice_schema import InvoiceExtraction
-                    completed_invoices.append((document_id, InvoiceExtraction.model_validate(invoice)))
+                    completed_invoices.append((document_id, InvoiceExtraction.model_validate(invoice_result["invoice"])))
                 except Exception:
                     pass
         else:
             record["has_ground_truth"] = False
+            try:
+                from app.invoice_schema import InvoiceExtraction
+                completed_invoices.append((document_id, InvoiceExtraction.model_validate(invoice_result["invoice"])))
+            except Exception:
+                pass
         results.append(record)
 
     for metric in aggregate_fields.values():
-        compared = metric["compared"]
-        metric["accuracy"] = round(metric["matched"] / compared, 6) if compared else None
-        metric["abstention_accuracy"] = round(metric["abstentions"] / compared, 6) if compared else None
+        applicable = metric["applicable"]
+        attempted = metric["attempted"]
+        metric["coverage"] = round(attempted / applicable, 6) if applicable else None
+        metric["conditional_accuracy"] = round(metric["correct"] / attempted, 6) if attempted else None
+        metric["abstention_rate"] = round(metric["abstentions"] / applicable, 6) if applicable else None
 
-    duplicate_numbers: list[dict] = []
-    if completed_invoices:
-        from app.invoice_validator import find_duplicate_invoice_numbers
-        duplicate_numbers = find_duplicate_invoice_numbers(completed_invoices)
+    duplicate_groups: dict[tuple[str, str], list[str]] = {}
+    for document_id, invoice in completed_invoices:
+        supplier_name = invoice.supplier.name
+        invoice_number = invoice.invoice_number
+        if supplier_name and invoice_number:
+            key = (normalize_text(supplier_name), normalize_text(invoice_number))
+            duplicate_groups.setdefault(key, []).append(document_id)
+    duplicate_numbers = [
+        {"supplier": key[0], "invoice_number": key[1], "document_ids": sorted(set(ids))}
+        for key, ids in duplicate_groups.items() if len(set(ids)) > 1
+    ]
 
     evidence_records = [record.get("evidence") for record in results if isinstance(record.get("evidence"), dict)]
     evidence_supported = sum(record["supported"] for record in evidence_records)
@@ -302,16 +452,20 @@ def main(argv: list[str] | None = None) -> int:
     ground_truth_count = sum(bool(record.get("has_ground_truth")) for record in results)
 
     summary = {
-        "manifest_count": len(rows),
-        "selected_count": len(selected),
-        "api_call_enabled": args.api_call,
-        "limit": args.limit,
+        "manifest_count": len(rows) + len(invalid_rows),
+        "valid_row_count": len(rows),
+        "invalid_row_count": len(invalid_rows),
+        "invalid_rows": invalid_rows,
+        "attempted_count": attempted_count,
+        "successfully_processed_count": completed_count + needs_review_count,
+        "needs_review_count": needs_review_count,
+        "successfully_evaluated_count": successfully_evaluated_count,
+        "extraction_success_rate": round((completed_count + needs_review_count) / attempted_count, 6) if attempted_count else None,
         "completed_count": completed_count,
         "failed_count": failed_count,
         "skipped_count": skipped_count,
         "dry_run_count": sum(record["status"] == "dry_run" for record in results),
-        "document_success_rate": round(completed_count / len(selected), 6) if selected else None,
-        "average_processing_time_seconds": round(total_processing_time / len(selected), 3) if selected else None,
+        "average_processing_time_seconds": round(total_processing_time / attempted_count, 3) if attempted_count else None,
         "ground_truth_document_count": ground_truth_count,
         "field_metrics": aggregate_fields if ground_truth_count else None,
         "evidence_metrics": {

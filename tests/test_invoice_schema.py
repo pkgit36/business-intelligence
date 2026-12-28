@@ -72,3 +72,14 @@ def test_decimal_values_are_preserved() -> None:
     invoice = InvoiceExtraction.model_validate({"subtotal": "123.450", "tax_total": 10.25})
     assert isinstance(invoice.subtotal, Decimal)
     assert invoice.subtotal == Decimal("123.450")
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+def test_nonfinite_decimal_values_are_rejected(value: str) -> None:
+    with pytest.raises(ValidationError):
+        InvoiceExtraction.model_validate({"subtotal": value})
+
+
+def test_legitimate_negative_credit_note_values_remain_supported() -> None:
+    invoice = InvoiceExtraction.model_validate({"document_type": "credit_note", "subtotal": "-48.71", "items": [{"quantity": "-1", "unit_price": "48.71", "line_total": "-48.71"}]})
+    assert invoice.subtotal == Decimal("-48.71")

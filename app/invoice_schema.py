@@ -36,17 +36,33 @@ class Party(StrictModel):
     address: str | None = None
 
 
+def finite_decimal(value: Decimal | None) -> Decimal | None:
+    if value is not None and not value.is_finite():
+        raise ValueError("Decimal value must be finite")
+    return value
+
+
 class LineItem(StrictModel):
     description: str | None = None
     quantity: Decimal | None = None
     unit_price: Decimal | None = None
     line_total: Decimal | None = None
 
+    @field_validator("quantity", "unit_price", "line_total")
+    @classmethod
+    def quantities_must_be_finite(cls, value: Decimal | None) -> Decimal | None:
+        return finite_decimal(value)
+
 
 class TaxDetail(StrictModel):
     tax_type: str
     rate: Decimal | None = None
     amount: Decimal | None = None
+
+    @field_validator("rate", "amount")
+    @classmethod
+    def tax_values_must_be_finite(cls, value: Decimal | None) -> Decimal | None:
+        return finite_decimal(value)
 
 
 class Evidence(StrictModel):
@@ -89,6 +105,11 @@ class InvoiceExtraction(StrictModel):
         if len(value) != 3 or not value.isalpha():
             raise ValueError("currency must be a 3-letter ISO 4217 code")
         return value
+
+    @field_validator("subtotal", "tax_total", "discount_total", "total_amount")
+    @classmethod
+    def monetary_values_must_be_finite(cls, value: Decimal | None) -> Decimal | None:
+        return finite_decimal(value)
 
     @field_validator("invoice_number")
     @classmethod

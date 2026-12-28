@@ -49,8 +49,8 @@ def test_field_and_line_item_metrics() -> None:
     assert comparisons["invoice_number"] is True
     assert comparisons["total_amount"] is True
     assert comparisons["line_items.description"] is True
-    assert metrics["subtotal"]["accuracy"] == 1.0
-    assert metrics["line_items.quantity"]["accuracy"] == 1.0
+    assert metrics["subtotal"]["conditional_accuracy"] == 1.0
+    assert metrics["line_items.quantity"]["conditional_accuracy"] == 1.0
 
 
 def test_missing_field_abstention_is_not_false_accuracy() -> None:
@@ -58,9 +58,8 @@ def test_missing_field_abstention_is_not_false_accuracy() -> None:
     truth = {"currency": None}
     metrics, comparisons = compare_fields(invoice, truth)
 
-    assert comparisons["currency"] is True
-    assert metrics["currency"]["accuracy"] == 1.0
-    assert metrics["currency"]["abstentions"] == 1
+    assert "currency" not in comparisons
+    assert "currency" not in metrics
 
 
 def test_evaluation_missing_manifest_returns_nonzero(tmp_path: Path) -> None:
@@ -84,3 +83,26 @@ def test_sanitised_evaluation_error_preserves_category_without_secret() -> None:
     assert result["error_type"] == "RuntimeError"
     assert "secret-value" not in str(result)
     assert "invoice text" not in str(result)
+
+
+def test_reordered_line_items_match_independently_of_position() -> None:
+    invoice = {"items": [{"description": "Table", "quantity": "1", "line_total": "20"}, {"description": "Chair", "quantity": "2", "line_total": "30"}]}
+    truth = {"items": [{"description": "Chair", "quantity": "2", "line_total": "30"}, {"description": "Table", "quantity": "1", "line_total": "20"}]}
+    metrics, comparisons = compare_fields(invoice, truth)
+    assert comparisons["line_items.description"] is True
+    assert metrics["line_items"]["matched_items"] == 2
+    assert metrics["line_items"]["extra_predicted"] == 0
+
+
+def test_missing_and_extra_line_items_are_reported() -> None:
+    invoice = {"items": [{"description": "Extra"}]}
+    truth = {"items": [{"description": "Chair"}]}
+    metrics, _ = compare_fields(invoice, truth)
+    assert metrics["line_items"]["missing_predicted"] == 1
+    assert metrics["line_items"]["extra_predicted"] == 1
+
+
+def test_empty_metric_population_is_unavailable() -> None:
+    metrics, comparisons = compare_fields({}, {"currency": None})
+    assert not metrics
+    assert not comparisons

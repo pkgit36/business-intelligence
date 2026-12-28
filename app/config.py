@@ -1,8 +1,9 @@
 """Environment configuration for Milestone 2 invoice extraction."""
 
 from __future__ import annotations
+from decimal import Decimal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,8 +14,15 @@ class Settings(BaseSettings):
 
     gemini_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
     gemini_model: str = Field(default="gemini-3.8-flash", validation_alias="GEMINI_MODEL")
-    max_input_chars: int = Field(default=500_000, validation_alias="MAX_INPUT_CHARS")
-    validation_tolerance: str = Field(default="0.01", validation_alias="VALIDATION_TOLERANCE")
+    max_input_chars: int = Field(default=500_000, gt=0, validation_alias="MAX_INPUT_CHARS")
+    validation_tolerance: Decimal = Field(default=Decimal("0.01"), validation_alias="VALIDATION_TOLERANCE")
+
+    @field_validator("validation_tolerance")
+    @classmethod
+    def tolerance_must_be_finite_nonnegative(cls, value: Decimal) -> Decimal:
+        if not value.is_finite() or value < 0:
+            raise ValueError("VALIDATION_TOLERANCE must be a finite non-negative decimal")
+        return value
 
     def require_api_key(self) -> str:
         """Return the Gemini API key only when an extraction operation is requested."""

@@ -51,7 +51,7 @@ When manually verified ground truth is supplied, the summary compares:
 - Total amount
 - Line description, quantity, unit price and line total
 
-Text fields use normalised exact comparison. Money and quantity fields use Decimal comparisons with a configurable `0.01` tolerance. Evidence entries are checked against the extracted source page text. The summary includes field accuracy, abstention accuracy, completed/failed/skipped/dry-run counts, average processing time, evidence support rate and duplicate invoice numbers.
+Text fields use normalised exact comparison. Money and quantity fields use Decimal comparisons with a configurable `0.01` tolerance. Evidence entries must support the specific extracted field value and are checked against the supplied source page. Line items are matched deterministically rather than by array position. The summary reports coverage, conditional accuracy, abstention rate, correct/incorrect attempted counts, completed/needs-review/failed/skipped/dry-run counts, average processing time, evidence support/correctness, and duplicate invoice numbers.
 
 No accuracy values are treated as meaningful if ground truth is absent.
 

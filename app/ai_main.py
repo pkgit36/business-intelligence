@@ -8,6 +8,8 @@ import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from app.config import MissingGeminiAPIKeyError, Settings
 from app.invoice_extractor import (
     InvoiceExtractor,
@@ -47,11 +49,10 @@ def process_invoice(
     invoice, sent_page_numbers, model_name = service.extract_invoice(pages)
 
     try:
-        tolerance = Decimal(effective_settings.validation_tolerance)
-    except InvalidOperation as exc:
-        raise InvoiceExtractorError("VALIDATION_TOLERANCE must be a valid decimal value.") from exc
+        findings = validate_invoice(invoice, tolerance=effective_settings.validation_tolerance)
+    except Exception:
+        raise InvoiceExtractorError("VALIDATION_TOLERANCE must be a finite non-negative decimal value.")
 
-    findings = validate_invoice(invoice, tolerance=tolerance)
     return {
         "source_file_name": pdf_result["file_name"],
         "pdf_page_count": pdf_result["page_count"],
@@ -73,8 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if output_path.resolve() == input_path.resolve():
             raise InvoiceExtractorError("Output path must not overwrite the input PDF.")
+        if output_path.suffix.lower() != ".json":
+            raise InvoiceExtractorError("Output path must use a .json suffix.")
 
-        result = process_invoice(input_path)
+        effective_settings = Settings()
+        result = process_invoice(input_path, settings=effective_settings)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if output_path.suffix.lower() != ".json":
             raise InvoiceExtractorError("Output path must use a .json suffix.")
@@ -97,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         InvoiceExtractorError,
         OSError,
         ValueError,
+        ValidationError,
         MissingGeminiAPIKeyError,
     ) as exc:
         print(f"Error: {exc}", file=sys.stderr)

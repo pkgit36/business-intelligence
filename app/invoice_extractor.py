@@ -8,6 +8,7 @@ import json
 
 from app.config import MissingGeminiAPIKeyError, Settings
 from app.invoice_schema import Evidence, InvoiceExtraction
+from app.evidence import evidence_supports_value, resolve_field
 
 
 @dataclass(frozen=True)
@@ -328,11 +329,10 @@ class InvoiceExtractor:
             if page.text.strip()
         }
         evidence_by_field: dict[str, set[str]] = {}
+        raw_evidence_by_field: dict[str, set[str]] = {}
         for evidence in invoice.evidence:
             if not approved_field(evidence.field_name):
                 raise GeminiResponseError(f"Structured output contains evidence for unapproved field '{evidence.field_name}'.")
-            if not field_is_extracted(evidence.field_name):
-                raise GeminiResponseError(f"Structured output evidence references field '{evidence.field_name}' that is not extracted.")
 
             source = page_text.get(evidence.page_number)
             if source is None:
@@ -340,7 +340,29 @@ class InvoiceExtractor:
             normalized_source = self._normalize(evidence.source_text)
             if normalized_source not in source:
                 raise GeminiResponseError("Structured output contains evidence text that is not verbatim in the supplied page.")
-            evidence_by_field.setdefault(evidence.field_name, set()).add(normalized_source)
+
+            raw_name = "supplier.name" if evidence.field_name == "supplier" else "buyer.name" if evidence.field_name == "buyer" else evidence.field_name
+            raw_evidence_by_field.setdefault(raw_name, set()).add(normalized_source)
+
+            resolution_name = evidence.field_name
+            if resolution_name == "supplier":
+                resolution_name = "supplier.name"
+            elif resolution_name == "buyer":
+                resolution_name = "buyer.name"
+            resolved, value = resolve_field(invoice, resolution_name)
+            if not resolved or not evidence_supports_value(resolution_name, evidence.source_text, value):
+                missing_label = f"missing_evidence:{resolution_name}"
+                if missing_label not in invoice.missing_or_ambiguous_fields:
+                    invoice.missing_or_ambiguous_fields.append(missing_label)
+                continue
+
+            evidence_by_field.setdefault(resolution_name, set()).add(normalized_source)
+            if evidence.field_name in {"supplier", "buyer"}:
+                evidence_by_field.setdefault(evidence.field_name, set()).add(normalized_source)
+
+        for field_name, sources in raw_evidence_by_field.items():
+            if len(sources) > 1:
+                raise GeminiResponseError(f"Structured output contains conflicting evidence for field '{field_name}'.")
 
         for field_name, sources in evidence_by_field.items():
             if len(sources) > 1:

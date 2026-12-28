@@ -379,3 +379,57 @@ def test_party_names_verbatim_in_page_gain_evidence() -> None:
     assert "buyer.name" in evidence_fields
     assert "missing_evidence:supplier.name" not in parsed.missing_or_ambiguous_fields
     assert "missing_evidence:buyer.name" not in parsed.missing_or_ambiguous_fields
+
+
+def test_unrelated_invoice_number_evidence_is_marked_unresolved() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_number": "36258",
+        "supplier": {"name": "SuperStore"},
+        "evidence": [{"field_name": "invoice_number", "page_number": 1, "source_text": "SuperStore"}],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "36258 SuperStore")])
+    assert "missing_evidence:invoice_number" in parsed.missing_or_ambiguous_fields
+
+
+def test_valid_indexed_line_item_evidence_is_accepted() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "items": [{"description": "Chair", "quantity": "1", "unit_price": "48.71", "line_total": "48.71"}],
+        "evidence": [{"field_name": "items.0.quantity", "page_number": 1, "source_text": "1"}],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "Chair 1 48.71")])
+    assert parsed.items[0].quantity == 1
+
+
+def test_out_of_range_indexed_evidence_is_marked_unresolved() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "items": [{"description": "Chair"}],
+        "evidence": [{"field_name": "items.999.quantity", "page_number": 1, "source_text": "1"}],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([PageInput(1, "Chair 1")])
+    assert "missing_evidence:items.999.quantity" in parsed.missing_or_ambiguous_fields
+
+
+def test_textual_invoice_and_due_dates_gain_matching_evidence() -> None:
+    invoice = InvoiceExtraction.model_validate({
+        "invoice_date": "2016-01-25",
+        "due_date": "2016-01-31",
+        "evidence": [
+            {"field_name": "invoice_date", "page_number": 1, "source_text": "January 25, 2016"},
+            {"field_name": "due_date", "page_number": 1, "source_text": "January 31, 2016"},
+        ],
+    })
+    client = MockClient(completed_response(invoice))
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+
+    parsed, _, _ = InvoiceExtractor(settings=settings, client=client).extract_invoice([
+        PageInput(1, "Invoice Date January 25, 2016 Due Date January 31, 2016"),
+    ])
+
+    assert "missing_evidence:invoice_date" not in parsed.missing_or_ambiguous_fields
+    assert "missing_evidence:due_date" not in parsed.missing_or_ambiguous_fields

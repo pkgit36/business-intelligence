@@ -329,11 +329,18 @@ def validate_manifest(manifest: Path) -> tuple[list[dict], list[dict]]:
 def existing_result_is_successful(result_path: Path) -> bool:
     try:
         data = json.loads(result_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        if not isinstance(data, dict):
+            return False
+        if data.get("processing_status") not in {"completed", "needs_review"}:
+            return False
+        invoice_data = data.get("invoice")
+        if not isinstance(invoice_data, dict):
+            return False
+        from app.invoice_schema import InvoiceExtraction
+        InvoiceExtraction.model_validate(invoice_data)
+        return True
+    except Exception:
         return False
-    if not isinstance(data, dict):
-        return False
-    return data.get("processing_status") in {"completed", "needs_review"}
 
 
 def load_existing_successful_invoice(document_id: str, result_path: Path) -> object | None:
@@ -395,13 +402,13 @@ def main(argv: list[str] | None = None) -> int:
         invoice_result = None
         status = None
 
-        if args.skip_completed and existing_result_is_successful(result_path):
-            skipped_count += 1
+        if args.skip_completed:
             skipped_invoice = load_existing_successful_invoice(document_id, result_path)
             if skipped_invoice is not None:
+                skipped_count += 1
                 completed_invoices.append(skipped_invoice)
-            results.append({"document_id": document_id, "status": "skipped", "processing_time_seconds": 0.0})
-            continue
+                results.append({"document_id": document_id, "status": "skipped", "processing_time_seconds": 0.0})
+                continue
 
         started = time.monotonic()
         if not args.api_call:
@@ -450,10 +457,15 @@ def main(argv: list[str] | None = None) -> int:
                     field_metrics, comparisons = compare_fields(invoice, truth)
                     record["field_comparisons"] = comparisons
                     record["evidence"] = verify_evidence(invoice, pdf_path, truth)
-                    successfully_evaluated_count += 1 if field_metrics else 0
+                    has_applicable_comparison = any(
+                        metric.get("applicable", 0) > 0
+                        for metric in field_metrics.values()
+                    )
+                    if has_applicable_comparison:
+                        successfully_evaluated_count += 1
                     for field_name, metric in field_metrics.items():
-                        aggregate = aggregate_fields.setdefault(field_name, {"applicable": 0, "attempted": 0, "correct": 0, "incorrect": 0, "abstentions": 0})
-                        for key in ("applicable", "attempted", "correct", "incorrect", "abstentions"):
+                        aggregate = aggregate_fields.setdefault(field_name, {"applicable": 0, "attempted": 0, "correct": 0, "incorrect": 0, "abstentions": 0, "correct_absences": 0})
+                        for key in ("applicable", "attempted", "correct", "incorrect", "abstentions", "correct_absences"):
                             aggregate[key] += metric.get(key, 0)
                         for key in ("missing_predicted", "extra_predicted", "matched_items"):
                             aggregate[key] = aggregate.get(key, 0) + metric.get(key, 0)

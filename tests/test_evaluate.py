@@ -1,6 +1,8 @@
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from evaluation.evaluate import (
     decimal_match,
     normalize_text,
@@ -165,3 +167,98 @@ def test_load_existing_failed_or_malformed_result_is_excluded(tmp_path: Path) ->
     malformed.write_text("{not-json", encoding="utf-8")
     assert load_existing_successful_invoice("failed", failed) is None
     assert load_existing_successful_invoice("malformed", malformed) is None
+
+
+def test_valid_completed_skip_is_not_reprocessed(monkeypatch, tmp_path: Path) -> None:
+    from evaluation import evaluate
+
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_text("pdf placeholder", encoding="utf-8")
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(f"document_id,pdf_path\nok,{pdf}\n", encoding="utf-8")
+    output_dir = tmp_path / "results"
+    output_dir.mkdir()
+    (output_dir / "ok.json").write_text('{"processing_status":"completed","invoice":{"invoice_number":"INV-1","document_type":"unknown","payment_status":"unknown","items":[],"tax_details":[],"evidence":[],"missing_or_ambiguous_fields":[]}}', encoding="utf-8")
+
+    called = False
+    def unexpected_process(_pdf):
+        nonlocal called
+        called = True
+        raise AssertionError("process_invoice must not be called")
+    monkeypatch.setattr(evaluate, "process_invoice", unexpected_process)
+
+    assert evaluate.main([str(manifest), "--api-call", "--skip-completed", "--output-dir", str(output_dir)]) == 0
+    assert called is False
+
+
+@pytest.mark.parametrize("existing", [
+    '{"processing_status":"completed"}',
+    '{"processing_status":"completed","invoice":null}',
+    '{"processing_status":"completed","invoice":{"document_type":"invalid"}}',
+    '{"processing_status":"needs_review","invoice":{"document_type":"invalid"}}',
+    '{not-json',
+])
+def test_malformed_or_invalid_existing_result_is_reprocessed(monkeypatch, tmp_path: Path, existing: str) -> None:
+    from evaluation import evaluate
+
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_text("pdf placeholder", encoding="utf-8")
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(f"document_id,pdf_path\nretry,{pdf}\n", encoding="utf-8")
+    output_dir = tmp_path / "results"
+    output_dir.mkdir()
+    (output_dir / "retry.json").write_text(existing, encoding="utf-8")
+
+    calls = 0
+    def successful_process(_pdf):
+        nonlocal calls
+        calls += 1
+        return {"processing_status":"completed","invoice":{"invoice_number":"INV-2","document_type":"unknown","payment_status":"unknown","items":[],"tax_details":[],"evidence":[],"missing_or_ambiguous_fields":[]}}
+    monkeypatch.setattr(evaluate, "process_invoice", successful_process)
+
+    assert evaluate.main([str(manifest), "--api-call", "--skip-completed", "--output-dir", str(output_dir)]) == 0
+    assert calls == 1
+
+
+def test_aggregate_preserves_correct_absences(monkeypatch, tmp_path: Path) -> None:
+    from evaluation import evaluate
+    import json
+
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_text("pdf placeholder", encoding="utf-8")
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(f"document_id,pdf_path\nok,{pdf}\n", encoding="utf-8")
+    truth = tmp_path / "truth.jsonl"
+    truth.write_text(json.dumps({"document_id":"ok","currency":None}) + "\n", encoding="utf-8")
+    output_dir = tmp_path / "results"
+
+    def successful_process(_pdf):
+        return {"processing_status":"completed","invoice":{"currency":None,"document_type":"unknown","payment_status":"unknown","items":[],"tax_details":[],"evidence":[],"missing_or_ambiguous_fields":[]}}
+    monkeypatch.setattr(evaluate, "process_invoice", successful_process)
+
+    assert evaluate.main([str(manifest), "--api-call", "--ground-truth", str(truth), "--output-dir", str(output_dir)]) == 0
+    summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["successfully_evaluated_count"] == 1
+    assert summary["field_metrics"]["currency"]["correct_absences"] == 1
+    assert summary["field_metrics"]["currency"]["attempted"] == 0
+
+
+def test_successfully_evaluated_requires_applicable_comparison(monkeypatch, tmp_path: Path) -> None:
+    from evaluation import evaluate
+    import json
+
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_text("pdf placeholder", encoding="utf-8")
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(f"document_id,pdf_path\nok,{pdf}\n", encoding="utf-8")
+    truth = tmp_path / "truth.jsonl"
+    truth.write_text(json.dumps({"document_id":"ok","items":[]}) + "\n", encoding="utf-8")
+    output_dir = tmp_path / "results"
+
+    def successful_process(_pdf):
+        return {"processing_status":"completed","invoice":{"document_type":"unknown","payment_status":"unknown","items":[],"tax_details":[],"evidence":[],"missing_or_ambiguous_fields":[]}}
+    monkeypatch.setattr(evaluate, "process_invoice", successful_process)
+
+    assert evaluate.main([str(manifest), "--api-call", "--ground-truth", str(truth), "--output-dir", str(output_dir)]) == 0
+    summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["successfully_evaluated_count"] == 0

@@ -184,7 +184,7 @@ This is a design direction only. M4 API, UI, retrieval index, query catalogue an
 | M3 | Implemented in the repository | Tenant-aware PostgreSQL persistence, local storage, ingestion, retries, recovery and audit |
 | M4 | Planned; not implemented | Controlled business intelligence query interface |
 
-M3 storage link regressions ran on Windows using directory junctions because this host refused symbolic-link creation. A Linux run of the symbolic-link cases and PostgreSQL integration validation are still outstanding. See [milestone evidence and limitations](docs/milestones.md).
+The project owner reports a full test run passing with PostgreSQL integration enabled. The Linux symbolic-link run remains unverified; see [milestone evidence and limitations](docs/milestones.md).
 
 ## Technology stack
 

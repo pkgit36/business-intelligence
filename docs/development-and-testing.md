@@ -95,8 +95,8 @@ $env:DATABASE_URL = $env:M3_TEST_DATABASE_URL
 
 & ".\.venv\Scripts\python.exe" -m alembic upgrade head
 & ".\.venv\Scripts\python.exe" -m alembic current
-& ".\.venv\Scripts\python.exe" -m pytest -q -m postgres
-& ".\.venv\Scripts\python.exe" -m pytest -q -rs
+& ".\.venv\Scripts\python.exe" -m pytest -q -rs --tb=short -m postgres
+& ".\.venv\Scripts\python.exe" -m pytest -q -rs --tb=short
 ```
 
 `alembic upgrade head` changes the configured database. Check the URL before running it. The tests use transaction rollback for test data, but the migration itself remains applied to the test database. Use a dedicated PowerShell process for this workflow so process-scoped variables disappear when the process closes; do not blindly remove environment variables that were already set by your shell.
@@ -118,4 +118,4 @@ Dependency installation can access the package index. The mocked unit suite shou
 
 ## Current validation evidence
 
-The latest Windows validation is recorded in [milestones](milestones.md). The current host ran Python 3.14.6 and exercised the legacy junction attribute fallback by forcing the newer `Path.is_junction()` check to return false. The PostgreSQL cases skipped because no isolated test URL was configured; actual symbolic-link cases still need a symlink-capable run. Do not infer a CI result: this repository has no checked-in CI workflow.
+The latest Windows validation and the project owner's PostgreSQL-enabled full-suite result are recorded in [milestones](milestones.md). The owner-reported command completed with no skips; its transcript does not identify the exact commit or PostgreSQL server version. Actual symbolic-link cases still need a symlink-capable run. Do not infer a CI result: this repository has no checked-in CI workflow.

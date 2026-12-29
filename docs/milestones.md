@@ -63,9 +63,21 @@ These are dated results, not a permanent test count. Re-run the commands in [dev
 
 The `lstat()` fallback was exercised on Python 3.14 by forcing the newer `Path.is_junction()` API to return false while checking a real Windows junction. This is fallback coverage, not an actual Python 3.10/3.11 run.
 
+### PostgreSQL-enabled full-suite result (project-owner report)
+
+- Platform: Windows PowerShell (from the provided command transcript).
+- Commit SHA: not present in the transcript.
+- Python/PostgreSQL versions: not present in the transcript.
+- Commands reported:
+  - `& ".\.venv\Scripts\python.exe" -m pytest -q -rs --tb=short` — 173 passed, 0 skipped, 0 failed.
+  - `& ".\.venv\Scripts\python.exe" -m pytest -q` — 173 passed, 0 skipped, 0 failed.
+- Source: project-owner-provided local test output; not independently rerun in this documentation update.
+
+The 173-test result is consistent with the 158 passed plus 15 skipped result when `M3_TEST_DATABASE_URL` is unset: the reported run had the PostgreSQL integration tests enabled. For a repeatable run, set both `M3_TEST_DATABASE_URL` and `DATABASE_URL` to the same isolated database ending in `_test`, apply Alembic migrations there, and run the commands in [development and testing](development-and-testing.md).
+
 ### M3 exit decision
 
-**NOT READY to enter M4 implementation yet.** The current Windows suite passes, but the handoff exit gates still require PostgreSQL integration tests against an isolated `_test` database and actual symbolic-link regression execution on Linux or another symlink-capable platform. Python 3.10/3.11 were also not directly available for execution here.
+**NOT READY to close all M3 exit gates yet.** The project owner reports the PostgreSQL-enabled full suite passed with no skips. The exact commit and PostgreSQL version were not included in that output, and actual symbolic-link regression execution on Linux or another symlink-capable platform remains outstanding. Python 3.10/3.11 were also not directly available for execution in this workspace.
 
 ## M4 — Planned, not implemented
 

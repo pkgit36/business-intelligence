@@ -1,0 +1,114 @@
+from io import BytesIO
+from uuid import uuid4
+
+import pytest
+
+from app.storage.local import LocalDocumentStorage
+
+
+def pdf_bytes() -> bytes:
+    import pymupdf
+
+    document = pymupdf.open()
+    document.new_page().insert_text((72, 72), "safe test PDF")
+    content = document.tobytes()
+    document.close()
+    return content
+
+
+def test_valid_pdf_saves_with_opaque_key_and_round_trips(tmp_path) -> None:
+    tenant_id, document_id = uuid4(), uuid4()
+    content = pdf_bytes()
+    storage = LocalDocumentStorage(tmp_path)
+
+    key = storage.save(tenant_id, document_id, content)
+
+    assert key == f"tenants/{tenant_id}/documents/{document_id}/source.pdf"
+    assert "customer filename" not in key
+    assert storage.exists(tenant_id, document_id)
+    with storage.open(tenant_id, document_id) as handle:
+        assert handle.read() == content
+    assert storage.list_document_ids(tenant_id) == [document_id]
+
+
+@pytest.mark.parametrize("content", [b"", b"not a PDF"])
+def test_storage_rejects_empty_or_non_pdf_bytes(tmp_path, content: bytes) -> None:
+    storage = LocalDocumentStorage(tmp_path)
+
+    with pytest.raises(ValueError):
+        storage.save(uuid4(), uuid4(), content)
+
+
+def test_storage_enforces_maximum_size(tmp_path) -> None:
+    storage = LocalDocumentStorage(tmp_path, max_bytes=5)
+
+    with pytest.raises(ValueError, match="size limit"):
+        storage.save(uuid4(), uuid4(), b"%PDF-oversize")
+
+
+@pytest.mark.parametrize("key", [
+    "../outside.pdf",
+    "tenants/%2e%2e/documents/00000000-0000-0000-0000-000000000000/source.pdf",
+    "C:\\outside\\source.pdf",
+    "\\\\server\\share\\source.pdf",
+    "/etc/passwd",
+])
+def test_storage_path_rejects_traversal_and_absolute_paths(tmp_path, key: str) -> None:
+    with pytest.raises(ValueError):
+        LocalDocumentStorage(tmp_path)._path(key)
+
+
+def test_storage_access_is_scoped_by_tenant_and_document(tmp_path) -> None:
+    tenant_a, tenant_b, document_id = uuid4(), uuid4(), uuid4()
+    storage = LocalDocumentStorage(tmp_path)
+    content = pdf_bytes()
+    storage.save(tenant_a, document_id, content)
+
+    assert storage.exists(tenant_a, document_id)
+    assert not storage.exists(tenant_b, document_id)
+    with pytest.raises(FileNotFoundError):
+        storage.open(tenant_b, document_id)
+    storage.delete(tenant_b, document_id)
+    assert storage.exists(tenant_a, document_id)
+
+
+def test_duplicate_object_save_never_overwrites_existing_file(tmp_path) -> None:
+    tenant_id, document_id = uuid4(), uuid4()
+    storage = LocalDocumentStorage(tmp_path)
+    content = pdf_bytes()
+    storage.save(tenant_id, document_id, content)
+
+    with pytest.raises(FileExistsError):
+        storage.save(tenant_id, document_id, pdf_bytes())
+    with storage.open(tenant_id, document_id) as handle:
+        assert handle.read() == content
+
+
+def test_storage_id_arguments_must_be_uuids(tmp_path) -> None:
+    storage = LocalDocumentStorage(tmp_path)
+
+    with pytest.raises(ValueError, match="UUID"):
+        storage.open("tenant-a", uuid4())
+
+
+def test_tenant_storage_listing_rejects_tenant_symlink_escape(tmp_path) -> None:
+    tenant_id = uuid4()
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    tenant_root = tmp_path / "tenants" / str(tenant_id)
+    tenant_root.parent.mkdir(parents=True)
+    try:
+        tenant_root.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlink creation is unavailable on this Windows host: {exc.__class__.__name__}")
+
+    with pytest.raises(ValueError, match="outside"):
+        LocalDocumentStorage(tmp_path).list_document_ids(tenant_id)
+
+
+def test_streams_can_be_read_by_bounded_service_helper() -> None:
+    from app.services.document_service import DocumentServiceError, _read_bounded_upload
+
+    assert _read_bounded_upload(BytesIO(b"12345"), 5) == b"12345"
+    with pytest.raises(DocumentServiceError, match="size limit"):
+        _read_bounded_upload(BytesIO(b"123456"), 5)

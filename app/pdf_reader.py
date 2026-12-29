@@ -59,30 +59,7 @@ def extract_pdf_text(pdf_path: str | Path) -> PDFExtractionResult:
     document: pymupdf.Document | None = None
     try:
         document = pymupdf.open(path)
-        pages: list[PDFPage] = []
-
-        for page_index in range(document.page_count):
-            page = document.load_page(page_index)
-            extracted = page.get_text("text")
-            pages.append(
-                {
-                    "page_number": page_index + 1,
-                    "text": extracted.strip(),
-                }
-            )
-
-        pages_with_text = sum(1 for item in pages if item["text"])
-        status: Literal["success", "no_extractable_text"] = (
-            "success" if pages_with_text else "no_extractable_text"
-        )
-
-        return {
-            "file_name": path.name,
-            "page_count": len(pages),
-            "pages_with_text": pages_with_text,
-            "status": status,
-            "pages": pages,
-        }
+        return _extract_open_document(document, path.name)
     except (pymupdf.FileDataError, pymupdf.EmptyFileError, RuntimeError) as exc:
         raise PDFExtractionError(f"Unable to open or read PDF '{path}': {exc}") from exc
     except (OSError, PermissionError) as exc:
@@ -90,6 +67,42 @@ def extract_pdf_text(pdf_path: str | Path) -> PDFExtractionResult:
     finally:
         if document is not None:
             document.close()
+
+
+def extract_pdf_bytes(content: bytes, file_name: str = "upload.pdf") -> PDFExtractionResult:
+    """Validate and extract M1 metadata directly from bounded PDF bytes."""
+
+    if not isinstance(content, bytes) or not content:
+        raise PDFExtractionError("PDF content is empty or invalid")
+    document: pymupdf.Document | None = None
+    try:
+        document = pymupdf.open(stream=content, filetype="pdf")
+        return _extract_open_document(document, Path(file_name).name)
+    except (pymupdf.FileDataError, pymupdf.EmptyFileError, RuntimeError, ValueError) as exc:
+        raise PDFExtractionError("Unable to open or read PDF content") from exc
+    finally:
+        if document is not None:
+            document.close()
+
+
+def _extract_open_document(document: pymupdf.Document, file_name: str) -> PDFExtractionResult:
+    pages: list[PDFPage] = []
+    try:
+        for page_index in range(document.page_count):
+            page = document.load_page(page_index)
+            pages.append({"page_number": page_index + 1, "text": page.get_text("text").strip()})
+    except (pymupdf.FileDataError, pymupdf.EmptyFileError, RuntimeError) as exc:
+        raise PDFExtractionError("Unable to read PDF pages") from exc
+
+    pages_with_text = sum(1 for item in pages if item["text"])
+    status: Literal["success", "no_extractable_text"] = "success" if pages_with_text else "no_extractable_text"
+    return {
+        "file_name": file_name,
+        "page_count": len(pages),
+        "pages_with_text": pages_with_text,
+        "status": status,
+        "pages": pages,
+    }
 
 
 def save_extraction_output(

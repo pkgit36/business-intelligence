@@ -3,6 +3,8 @@
 from __future__ import annotations
 from decimal import Decimal
 
+from pathlib import Path
+
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,6 +18,12 @@ class Settings(BaseSettings):
     gemini_model: str = Field(default="gemini-3.8-flash", validation_alias="GEMINI_MODEL")
     max_input_chars: int = Field(default=500_000, gt=0, validation_alias="MAX_INPUT_CHARS")
     validation_tolerance: Decimal = Field(default=Decimal("0.01"), validation_alias="VALIDATION_TOLERANCE")
+    database_url: SecretStr = Field(
+        default=SecretStr("postgresql+psycopg://app_user:password@localhost:5432/business_intelligence"),
+        validation_alias="DATABASE_URL",
+    )
+    storage_root: Path = Field(default=Path("./data/uploads"), validation_alias="STORAGE_ROOT")
+    max_upload_bytes: int = Field(default=20_971_520, gt=0, validation_alias="MAX_UPLOAD_BYTES")
 
     @field_validator("validation_tolerance")
     @classmethod

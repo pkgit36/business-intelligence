@@ -1,8 +1,8 @@
-# Business Intelligence Platform — Milestones 1–2
+# Business Intelligence Platform — Milestones 1–3
 
-This repository implements Milestone 1 selectable-text PDF extraction and the Milestone 2 local Gemini invoice-extraction workflow.
-It can extract PDF text page by page, parse invoices into a strict Pydantic domain model, validate financial consistency, and write UTF-8 JSON.
-It does not perform OCR, database persistence, API hosting, RAG, or later-milestone infrastructure.
+This repository implements Milestone 1 selectable-text PDF extraction, the Milestone 2 local Gemini invoice-extraction workflow, and the Milestone 3 tenant-aware persistence foundation.
+It can extract PDF text page by page, parse invoices into a strict Pydantic domain model, validate financial consistency, write UTF-8 JSON, and persist invoice data in PostgreSQL.
+It does not perform OCR, API hosting, authentication, RAG, or worker infrastructure.
 
 ## Requirements
 
@@ -29,8 +29,9 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-No API key or network service is required. Internet access is only needed to download
-Python packages.
+The M1 PDF CLI and offline unit tests need no API key or database. M2 extraction calls
+Gemini, and M3 persistence requires a configured PostgreSQL database. Internet access
+is only needed to download Python packages and for explicitly requested provider calls.
 
 ## Run the CLI
 
@@ -115,7 +116,10 @@ The test suite creates synthetic PDFs locally and covers:
 - UTF-8 JSON and text serialization
 - 1-based page numbering
 
-No Gemini API key or network access is used by tests. Tests use mocked Gemini SDK responses and require neither network access nor a Gemini API key. The stabilised suite contains 117 tests covering PDF extraction, Pydantic schema validation, mocked Gemini response handling, party evidence inference, currency ambiguity handling, financial validation, CLI behaviour and evaluation comparisons. No real Gemini API calls or API key are required.
+Tests use mocked Gemini responses and make no provider calls. The default suite
+includes M1/M2, mapping, storage-safety, service-cleanup, and repository-context unit
+tests. PostgreSQL tests are marked `postgres`; they require a separately configured
+test database and are skipped when it is unavailable.
 
 ## Limitations
 
@@ -128,9 +132,112 @@ No Gemini API key or network access is used by tests. Tests use mocked Gemini SD
 
 ## Milestone scope
 
-Implemented: Milestone 1 PDF text extraction and Milestone 2 local invoice extraction workflow.
+Implemented: Milestone 1 PDF text extraction, Milestone 2 local invoice extraction workflow, and M3 PostgreSQL models/migration, tenant-scoped repositories, local file storage, and ingestion/retry service.
 
-Not included: FastAPI, databases, queues, object storage, frontend, Docker, Kubernetes, and OCR.
+Not included: FastAPI, managed object storage, frontend, Docker, Kubernetes, queues, RAG, or OCR.
+
+## Milestone 3: PostgreSQL and local document storage
+
+M3 requires PostgreSQL. Configure `.env` from `.env.example`, use an application role
+with only the required database privileges, and set a private local storage directory:
+
+```dotenv
+DATABASE_URL=postgresql+psycopg://app_user:password@localhost:5432/business_intelligence
+STORAGE_ROOT=./data/uploads
+MAX_UPLOAD_BYTES=20971520
+```
+
+Apply or inspect schema revisions with Alembic:
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m alembic upgrade head
+& ".\.venv\Scripts\python.exe" -m alembic current
+```
+
+Create a tenant and retain the returned UUID as trusted local operator context:
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m app.m3_cli tenant-create "Example Company" --slug example-company
+```
+
+Upload and process an approved PDF. Duplicate content in that tenant returns the
+existing document unless `--allow-duplicate` is supplied.
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m app.m3_cli upload <tenant-uuid> "samples\invoice.pdf"
+& ".\.venv\Scripts\python.exe" -m app.m3_cli retry <tenant-uuid> <document-uuid>
+```
+
+Each manual retry records another processing attempt and updates the document's
+current invoice. Automatic provider retries are not performed. The source file remains
+available after processing failures. A document already marked `processing` cannot be
+retried normally. If the prior process has stopped, confirm that first, then use
+`--recover-interrupted` to close the old running attempt and start a new one:
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m app.m3_cli retry <tenant-uuid> <document-uuid> --recover-interrupted
+```
+
+Repository methods require a UUID tenant ID. Queries and mutations scope by tenant
+and object ID, and the database composite foreign keys prevent cross-tenant parent or
+child associations. The local CLI accepts a trusted tenant UUID and is not an
+authentication boundary.
+
+Original PDFs are stored under generated tenant/document UUID keys; the original
+filename is display metadata only. Upload streams are read with a `MAX_UPLOAD_BYTES`
+bound. The service checks the PDF signature and opens the bytes with the M1 reader
+before database registration. Storage reads, deletes, existence checks, and listing
+require tenant and document UUIDs. Path traversal, absolute paths, symlinks, and
+junctions are rejected. Protect and back up `STORAGE_ROOT` as sensitive financial
+data. Raw page text is not persisted. Evidence is retained in the JSONB extraction
+snapshot. No RLS protection is claimed.
+
+If registration fails after a new PDF is stored, the service removes that newly
+created file. Cleanup failure is logged with the generated storage key and cleanup
+exception type; it does not replace the original database error. Files remain after
+processing failures. `audit-storage` reports missing and orphan files for one tenant
+and does not delete anything:
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m app.m3_cli audit-storage <tenant-uuid>
+```
+
+Corrupt PDFs are rejected before storage/registration. Textless PDFs are retained as
+`needs_review` with `needs_ocr`; no Gemini call is made. A same-tenant, same-content
+upload reuses the existing document unless `--allow-duplicate` is given. The same
+content in another tenant is independent; matching filenames alone do not count as a
+duplicate. Tenant-row locking serializes same-tenant upload registration. One current
+invoice per document is enforced by a unique constraint; retries replace its current
+header/items/taxes atomically while preserving prior attempt and finding history.
+
+### Tenant-isolation validation
+
+Tenant-scoped repository methods require a UUID tenant context. Lookups and mutations
+filter by both tenant ID and object ID; missing context raises `ValueError`, while an
+unknown or cross-tenant object returns the same not-found result. Database composite
+foreign keys independently prevent cross-tenant document, invoice, attempt, item, tax,
+and finding relationships.
+
+The PostgreSQL integration tests are opt-in and require a separate, already-created
+test database whose name ends in `_test`. They verify row scoping, composite foreign
+keys, ingestion, duplicate handling, provider/persistence failures, retries, source
+retention, and storage audit. Each test runs in an outer transaction and rolls it back.
+Never point `M3_TEST_DATABASE_URL` at the development database. To run them, set the
+two environment variables to the isolated test database URL, apply the migration
+there, then run the marker:
+
+```powershell
+$env:M3_TEST_DATABASE_URL = "postgresql+psycopg://test_user:password@localhost:5432/business_intelligence_test"
+$env:DATABASE_URL = $env:M3_TEST_DATABASE_URL
+& ".\.venv\Scripts\python.exe" -m alembic upgrade head
+& ".\.venv\Scripts\python.exe" -m alembic current
+& ".\.venv\Scripts\python.exe" -m pytest -q -m postgres
+& ".\.venv\Scripts\python.exe" -m pytest -q -rs
+```
+
+Without `M3_TEST_DATABASE_URL`, PostgreSQL integration tests skip. The default suite
+still runs the repository missing-tenant-context unit checks without a database. The
+integration suite uses a mocked invoice processor and does not call Gemini.
 
 # Milestone 2 — AI invoice extraction
 
@@ -230,7 +337,7 @@ Before sending confidential invoices, confirm permission and review Gemini provi
 - Gemini-specific structured transport schemas and SDK error handling are isolated in `app/invoice_extractor.py`.
 - Financial validation preserves review findings instead of rejecting unmodelled legitimate adjustments.
 - Evaluation supports field-level, line-item, evidence, abstention and duplicate-number metrics.
-- Normal unit tests make no Gemini API calls; the current offline suite passes 117 tests.
+- Unit and PostgreSQL integration tests use a mocked processor and make no provider calls.
 - Evidence is field-specific and indexed paths are validated against actual collection indexes and values.
 - Evaluation reports coverage, conditional accuracy, abstention, and attempt counts separately.
 - Evaluation skip behavior retries failed or malformed results and skips only completed or needs-review results.

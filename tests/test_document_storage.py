@@ -1,4 +1,6 @@
 from io import BytesIO
+import os
+import subprocess
 from uuid import uuid4
 
 import pytest
@@ -14,6 +16,22 @@ def pdf_bytes() -> bytes:
     content = document.tobytes()
     document.close()
     return content
+
+
+def make_directory_symlink(link, target) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            result = subprocess.run(
+                ["cmd.exe", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode == 0:
+                return
+        pytest.skip(f"directory symlink creation was refused by this operating system: {exc}")
 
 
 def test_valid_pdf_saves_with_opaque_key_and_round_trips(tmp_path) -> None:
@@ -97,13 +115,48 @@ def test_tenant_storage_listing_rejects_tenant_symlink_escape(tmp_path) -> None:
     outside.mkdir()
     tenant_root = tmp_path / "tenants" / str(tenant_id)
     tenant_root.parent.mkdir(parents=True)
-    try:
-        tenant_root.symlink_to(outside, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"symlink creation is unavailable on this Windows host: {exc.__class__.__name__}")
+    make_directory_symlink(tenant_root, outside)
 
-    with pytest.raises(ValueError, match="outside"):
+    with pytest.raises(ValueError, match="symlink|junction"):
         LocalDocumentStorage(tmp_path).list_document_ids(tenant_id)
+
+
+def test_listing_rejects_tenant_symlink_to_another_tenant_inside_storage_root(tmp_path) -> None:
+    tenant_a, tenant_b, document_b = uuid4(), uuid4(), uuid4()
+    storage = LocalDocumentStorage(tmp_path)
+    storage.save(tenant_b, document_b, pdf_bytes())
+    tenant_a_root = tmp_path / "tenants" / str(tenant_a)
+    tenant_a_root.parent.mkdir(parents=True, exist_ok=True)
+    make_directory_symlink(tenant_a_root, tmp_path / "tenants" / str(tenant_b))
+
+    with pytest.raises(ValueError, match="symlink|junction"):
+        storage.list_document_ids(tenant_a)
+    assert storage.list_document_ids(tenant_b) == [document_b]
+
+
+def test_listing_rejects_documents_symlink_inside_storage_root(tmp_path) -> None:
+    tenant_a, tenant_b, document_b = uuid4(), uuid4(), uuid4()
+    storage = LocalDocumentStorage(tmp_path)
+    storage.save(tenant_b, document_b, pdf_bytes())
+    tenant_a_root = tmp_path / "tenants" / str(tenant_a)
+    tenant_a_root.mkdir(parents=True)
+    make_directory_symlink(tenant_a_root / "documents", tmp_path / "tenants" / str(tenant_b) / "documents")
+
+    with pytest.raises(ValueError, match="symlink|junction"):
+        storage.list_document_ids(tenant_a)
+
+
+def test_listing_rejects_uuid_named_document_symlink_entry(tmp_path) -> None:
+    tenant_a, tenant_b, document_b, linked_document_id = uuid4(), uuid4(), uuid4(), uuid4()
+    storage = LocalDocumentStorage(tmp_path)
+    storage.save(tenant_b, document_b, pdf_bytes())
+    tenant_a_documents = tmp_path / "tenants" / str(tenant_a) / "documents"
+    tenant_a_documents.mkdir(parents=True)
+    linked_entry = tenant_a_documents / str(linked_document_id)
+    make_directory_symlink(linked_entry, tmp_path / "tenants" / str(tenant_b) / "documents" / str(document_b))
+
+    with pytest.raises(ValueError, match="symlink|junction"):
+        storage.list_document_ids(tenant_a)
 
 
 def test_streams_can_be_read_by_bounded_service_helper() -> None:

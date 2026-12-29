@@ -23,16 +23,25 @@ class LocalDocumentStorage:
             raise ValueError("Invalid generated storage key")
         UUID(parts[1])
         UUID(parts[3])
-        candidate = self.root.joinpath(*parts)
+        return self._safe_resolve(parts)
+
+    @staticmethod
+    def _is_link(path: Path) -> bool:
+        return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+    def _safe_resolve(self, parts: tuple[str, ...]) -> Path:
+        """Resolve a root-relative path only after rejecting links in its ancestry."""
         current = self.root
         for part in parts:
             current = current / part
-            is_junction = getattr(current, "is_junction", lambda: False)()
-            if current.is_symlink() or is_junction:
+            if self._is_link(current):
                 raise ValueError("Storage paths cannot contain symlinks or junctions")
-        candidate = candidate.resolve()
+
+        candidate = current.resolve()
         if not candidate.is_relative_to(self.root):
             raise ValueError("Storage key resolves outside the configured storage root")
+        if candidate.relative_to(self.root) != Path(*parts):
+            raise ValueError("Storage path does not resolve to its expected location")
         return candidate
 
     def save(self, tenant_id: UUID, document_id: UUID, content: bytes) -> str:
@@ -64,18 +73,13 @@ class LocalDocumentStorage:
     def list_document_ids(self, tenant_id: UUID) -> list[UUID]:
         if not isinstance(tenant_id, UUID):
             raise ValueError("tenant_id must be a UUID")
-        tenant_root = (self.root / "tenants" / str(tenant_id)).resolve()
-        if not tenant_root.is_relative_to(self.root):
-            raise ValueError("Tenant storage path resolves outside the configured storage root")
-        documents_root = tenant_root / "documents"
-        resolved_documents_root = documents_root.resolve()
-        if not resolved_documents_root.is_relative_to(tenant_root):
-            raise ValueError("Tenant document directory resolves outside its tenant storage root")
-        documents_root = resolved_documents_root
+        documents_root = self._safe_resolve(("tenants", str(tenant_id), "documents"))
         if not documents_root.exists():
             return []
         found: list[UUID] = []
         for entry in documents_root.iterdir():
+            if self._is_link(entry):
+                raise ValueError("Storage paths cannot contain symlinks or junctions")
             try:
                 document_id = UUID(entry.name)
             except ValueError:

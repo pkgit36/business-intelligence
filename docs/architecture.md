@@ -87,7 +87,7 @@ This is not an authentication system. A UUID provided to `m3_cli` is trusted loc
 
 ## Local storage and trust boundaries
 
-Stored PDFs use the generated key form `tenants/<tenant-uuid>/documents/<document-uuid>/source.pdf`; caller filenames do not determine the path. Storage enforces UUID inputs, the configured byte limit, a PDF signature, and exclusive creation to avoid overwriting an existing object. Path components and listed document entries are checked for symlinks and junctions before use; `list_document_ids()` rejects links at tenant, documents and document-entry levels. This is path validation, not a guarantee against every concurrent filesystem race.
+Stored PDFs use the generated key form `tenants/<tenant-uuid>/documents/<document-uuid>/source.pdf`; caller filenames do not determine the path. Storage enforces UUID inputs, the configured byte limit, a PDF signature, and exclusive creation to avoid overwriting an existing object. Path components and listed document entries are checked for symlinks and junctions before use; `list_document_ids()` rejects links at tenant, documents and document-entry levels. Python 3.12+ uses `Path.is_junction()`; on earlier Windows Python versions, the code also checks the filesystem reparse-point attribute from `lstat()`. This is path validation, not a guarantee against every concurrent filesystem race.
 
 The local operator controls the process, environment, tenant UUID, database URL and storage root. Keep invoice files, extracted information, API credentials and database credentials within approved access boundaries. Gemini is an external service boundary: M2/M3 processing can send extracted PDF text to the configured model. M1 and the normal mocked unit-test path do not need a provider key.
 

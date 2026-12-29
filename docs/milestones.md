@@ -33,7 +33,7 @@ Textless uploaded PDFs can be retained as `needs_review` with `needs_ocr`; that 
 
 The current implementation checks path components for symlinks and Windows junctions before resolution. Tenant-directory, `documents`-directory and UUID-named document-entry link cases are covered by regression tests. The Windows test run below used junctions because this host refused symbolic-link creation with `WinError 1314`. The link-boundary behavior was exercised, but the actual symbolic-link cases have not yet been run on Linux or another symlink-capable host. Do not treat the Windows junction run as Linux symlink evidence, and do not claim protection from all concurrent filesystem races.
 
-### Local validation record
+### Historical validation record (before junction compatibility fix)
 
 - Date: 2026-12-29
 - Commit: `1445f94` (the implementation commit under validation)
@@ -46,6 +46,26 @@ The current implementation checks path components for symlinks and Windows junct
 - Execution: local workspace validation; no CI workflow result is claimed.
 
 These are dated results, not a permanent test count. Re-run the commands in [development and testing](development-and-testing.md) after changes.
+
+### Latest local validation record
+
+- Date: 2026-12-29
+- Git HEAD: `d2c66c7` (`M3 Fixes`); the compatibility fix and tests were uncommitted worktree changes during this run.
+- Platform/interpreter: Windows, Python 3.14.6. Python 3.10 and 3.11 are not installed on this host; Python 3.9 is below the project minimum.
+- Storage command: `& ".\.venv\Scripts\python.exe" -m pytest -q -rs --tb=short -p no:cacheprovider --basetemp ".pytest-tmp-m3-final-storage-2" tests/test_document_storage.py`
+- Storage result: 19 passed; 0 failed; 0 skipped. The four link-path regressions used Windows junctions because symlink creation was refused. A separate test forced `Path.is_junction()` false and verified junction detection from `lstat()` reparse attributes.
+- Full-suite command: `& ".\.venv\Scripts\python.exe" -m pytest -q -rs --tb=short -p no:cacheprovider --basetemp ".pytest-tmp-m3-final-full-2"`
+- Full-suite result: 158 passed; 15 skipped; 0 failed. All skips are PostgreSQL integration cases because `M3_TEST_DATABASE_URL` was unset.
+- PostgreSQL server version: not tested; no isolated test database URL was configured.
+- Linux symbolic-link run: not available in this workspace; no CI workflow is present to run it.
+- Compile and `git diff --check`: passed.
+- Execution: local workspace; not CI.
+
+The `lstat()` fallback was exercised on Python 3.14 by forcing the newer `Path.is_junction()` API to return false while checking a real Windows junction. This is fallback coverage, not an actual Python 3.10/3.11 run.
+
+### M3 exit decision
+
+**NOT READY to enter M4 implementation yet.** The current Windows suite passes, but the handoff exit gates still require PostgreSQL integration tests against an isolated `_test` database and actual symbolic-link regression execution on Linux or another symlink-capable platform. Python 3.10/3.11 were also not directly available for execution here.
 
 ## M4 — Planned, not implemented
 

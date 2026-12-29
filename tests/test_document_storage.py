@@ -34,6 +34,27 @@ def make_directory_symlink(link, target) -> None:
         pytest.skip(f"directory symlink creation was refused by this operating system: {exc}")
 
 
+def test_junction_is_detected_by_reparse_attributes_without_path_api(tmp_path, monkeypatch) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows junction attribute fallback")
+    target = tmp_path / "junction-target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    result = subprocess.run(
+        ["cmd.exe", "/c", "mklink", "/J", str(junction), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"Windows junction creation was refused: {result.stderr or result.stdout}")
+
+    # Simulate Python 3.10/3.11, where Path.is_junction() does not exist.
+    monkeypatch.setattr(type(junction), "is_junction", lambda self: False, raising=False)
+
+    assert LocalDocumentStorage._is_link(junction)
+
+
 def test_valid_pdf_saves_with_opaque_key_and_round_trips(tmp_path) -> None:
     tenant_id, document_id = uuid4(), uuid4()
     content = pdf_bytes()
@@ -107,6 +128,10 @@ def test_storage_id_arguments_must_be_uuids(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="UUID"):
         storage.open("tenant-a", uuid4())
+
+
+def test_listing_missing_tenant_documents_directory_returns_empty(tmp_path) -> None:
+    assert LocalDocumentStorage(tmp_path).list_document_ids(uuid4()) == []
 
 
 def test_tenant_storage_listing_rejects_tenant_symlink_escape(tmp_path) -> None:

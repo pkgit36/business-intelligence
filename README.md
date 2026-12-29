@@ -41,7 +41,7 @@ M3 storage link regressions ran on Windows using directory junctions because thi
 
 ## Technology stack
 
-Python, PyMuPDF, Pydantic, Google GenAI SDK, SQLAlchemy, psycopg, PostgreSQL, Alembic and pytest. The repository does not declare a minimum PostgreSQL server version; use a supported local PostgreSQL installation compatible with the migrations and psycopg.
+Python 3.10 or newer, PyMuPDF, Pydantic, Google GenAI SDK, SQLAlchemy, psycopg, PostgreSQL, Alembic and pytest. The repository does not declare a minimum PostgreSQL server version; use a supported local PostgreSQL installation compatible with the migrations and psycopg.
 
 ## Quick start
 

@@ -1,5 +1,6 @@
 """Safe local filesystem storage with generated tenant/document keys."""
 
+import stat
 from pathlib import Path
 from uuid import UUID
 
@@ -27,7 +28,19 @@ class LocalDocumentStorage:
 
     @staticmethod
     def _is_link(path: Path) -> bool:
-        return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+        if path.is_symlink():
+            return True
+
+        is_junction = getattr(path, "is_junction", None)
+        if is_junction is not None and is_junction():
+            return True
+
+        try:
+            attributes = getattr(path.lstat(), "st_file_attributes", 0)
+        except FileNotFoundError:
+            return False
+        reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        return bool(reparse_point and attributes & reparse_point)
 
     def _safe_resolve(self, parts: tuple[str, ...]) -> Path:
         """Resolve a root-relative path only after rejecting links in its ancestry."""

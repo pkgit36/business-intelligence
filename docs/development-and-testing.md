@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Git.
-- Python 3.10 or newer as a source-syntax baseline. The repository has no package metadata declaring a tested support range; the current workspace validation ran with Python 3.14.
+- Python 3.10 or newer is the project minimum. The dependency file has no machine-readable `requires-python` field; the source syntax and pinned dependency set are the basis for this minimum. The current host has Python 3.14.6 and 3.9 installed, but no Python 3.10 or 3.11 interpreter for direct matrix testing.
 - PostgreSQL for M3 persistence and opt-in integration tests. The repository does not declare a minimum server version.
 - A Google AI Studio API key only for live M2 extraction or evaluation explicitly run with `--api-call`.
 - A private, writable local directory for M3 PDF storage.
@@ -118,4 +118,4 @@ Dependency installation can access the package index. The mocked unit suite shou
 
 ## Current validation evidence
 
-The dated Windows results and exact commands for commit `1445f94` are recorded in [milestones](milestones.md). They include the full local suite and the Windows junction fallback. The PostgreSQL cases skipped because no isolated test URL was configured; actual symbolic-link cases still need a symlink-capable run. Do not infer a CI result: this repository has no checked-in CI workflow.
+The latest Windows validation is recorded in [milestones](milestones.md). The current host ran Python 3.14.6 and exercised the legacy junction attribute fallback by forcing the newer `Path.is_junction()` check to return false. The PostgreSQL cases skipped because no isolated test URL was configured; actual symbolic-link cases still need a symlink-capable run. Do not infer a CI result: this repository has no checked-in CI workflow.
